@@ -33,6 +33,36 @@ test("treatOpenedTabsAsChildren: newTab from a parent becomes a child", async ()
   assert.equal(svc.store.get(50).parentId, 2);
 });
 
+// FR-119/400 bug (Helium fork): the browser's own "new tab" (Ctrl+T / "+") arrives
+// WITH openerTabId set. It is a top-level user action — it must stay a ROOT,
+// while a real "opened from a tab" (the test above) still nests.
+test("browser new-tab (chrome://newtab) with opener stays a ROOT", async () => {
+  const api = fakeChrome();
+  const svc = await makeService(api);
+  const created = { id: 51, windowId: 1, index: 3, url: "", pendingUrl: "chrome://newtab/", active: true, openerTabId: 3 };
+  api.__tabs.set(51, { ...created });
+  await api.__fire("tabs.created", created);
+  assert.equal(svc.store.get(51).parentId, null);
+});
+
+test("browser new-tab url already committed also stays a ROOT", async () => {
+  const api = fakeChrome();
+  const svc = await makeService(api);
+  const created = { id: 52, windowId: 1, index: 3, url: "chrome://newtab/", active: true, openerTabId: 2 };
+  api.__tabs.set(52, { ...created });
+  await api.__fire("tabs.created", created);
+  assert.equal(svc.store.get(52).parentId, null);
+});
+
+test("target=_blank with about:blank start still nests (not a new-tab page)", async () => {
+  const api = fakeChrome();
+  const svc = await makeService(api);
+  const created = { id: 53, windowId: 1, index: 3, url: "", pendingUrl: "about:blank", active: true, openerTabId: 2 };
+  api.__tabs.set(53, { ...created });
+  await api.__fire("tabs.created", created);
+  assert.equal(svc.store.get(53).parentId, 2);
+});
+
 test("SetParent + mirrored tabs.move (D1)", async () => {
   const api = fakeChrome();
   const svc = await makeService(api);

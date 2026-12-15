@@ -19,6 +19,17 @@ const ECHO_MS = 300;              // D9
 const SAVE_DEBOUNCE_MS = 500;     // 05 §2.3
 const UNDO_MAX = 40;
 
+/** Browser-level "new tab" (Ctrl+T / toolbar "+"): the new tab page itself.
+ *  Some Chromium forks (Helium) stamp openerTabId on such a tab even though the
+ *  user asked for a top-level tab, so it must not be nested under the opener.
+ *  A genuine "opened from a tab" (target=_blank / window.open) lands on a real
+ *  or about:blank url, never on the browser new-tab page, and still nests. */
+export function isBrowserNewTab(t) {
+  const u = (t && (t.url || t.pendingUrl)) || "";
+  return u === "chrome://newtab/" || u === "about:newtab"
+    || /^chrome-extension:\/\/[^/]+\/_\/newtab\b/i.test(u);
+}
+
 export class TreeService {
   /** @param {any} chromeApi @param {{onChange?:Function, log?:Function}} hooks */
   constructor(chromeApi, { onChange = () => {}, log = console.warn } = {}) {
@@ -73,7 +84,8 @@ export class TreeService {
         const op = t.openerTabId;
         const ok = this.settings.treatOpenedTabsAsChildren !== false
           && op != null && op !== t.id && byId.has(op)
-          && byId.get(op).windowId === t.windowId && !internalRe.test(byId.get(op).url || "");
+          && byId.get(op).windowId === t.windowId && !internalRe.test(byId.get(op).url || "")
+          && !isBrowserNewTab(t); // same rule as _onCreated: a browser new-tab stays a root
         parentOf.set(t.id, ok ? op : null);
       }
       const placed = new Set();
@@ -181,7 +193,11 @@ export class TreeService {
     this.live.onCreated(t);
     let parentId = null;
     const internal = /\/panel\/(group-tab|newtab-action)\.html/.test(t.url || "");
-    if (!internal && this.settings.treatOpenedTabsAsChildren && t.openerTabId != null) { // FR-400/119 best-effort «open as child»
+    // Browser-level "new tab" (Ctrl+T / toolbar "+"): some Chromium forks (Helium) stamp
+    // openerTabId on it even though the user asked for a top-level tab. Such a tab must
+    // stay a ROOT; a real "opened from a tab" (target=_blank, window.open) still nests.
+    const browserNewTab = isBrowserNewTab(t);
+    if (!internal && !browserNewTab && this.settings.treatOpenedTabsAsChildren && t.openerTabId != null) { // FR-400/119 best-effort «open as child»
       const openerNode = this.store.get(t.openerTabId);
       if (openerNode && openerNode.windowId === t.windowId) parentId = t.openerTabId;
     }
