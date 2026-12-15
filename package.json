@@ -1,0 +1,14 @@
+{
+  "name": "treetab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TreeTab — Tree Style Tab for Chromium, in the native side panel (dev tooling manifest; the extension itself is plain ES modules in src/)",
+  "scripts": {
+    "test": "node --test test/unit/ test/panel/",
+    "coverage": "node scripts/coverage.mjs",
+    "build": "bash scripts/build.sh"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
+  }
+}
