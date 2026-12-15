@@ -1,0 +1,20 @@
+# build artifacts
+dist/
+treetab-*.zip
+treetab-*.zip.sha256
+
+# local research material (scraped Chrome API docs, probe logs/run outputs)
+references/
+probe/results*.json
+probe/logs/
+.probe-profile*/
+
+# tooling caches
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+.coverage/
+.e2e-runs/
+.venv-e2e/
+tools/chromedriver*

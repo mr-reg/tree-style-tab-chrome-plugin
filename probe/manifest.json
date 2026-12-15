@@ -1,0 +1,86 @@
+{
+  "manifest_version": 3,
+  "name": "treetab probe",
+  "version": "0.1",
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "tabGroups",
+    "sessions",
+    "bookmarks",
+    "contextMenus",
+    "commands",
+    "storage",
+    "alarms",
+    "search",
+    "readingList",
+    "management",
+    "idle",
+    "webNavigation",
+    "theme",
+    "system.cpu",
+    "system.display",
+    "system.memory",
+    "system.storage",
+    "scripting",
+    "history",
+    "topSites",
+    "power",
+    "tts",
+    "browsingData",
+    "proxy",
+    "offscreen",
+    "tabCapture",
+    "webRequest",
+    "declarativeNetRequest",
+    "userScripts",
+    "clipboardRead",
+    "clipboardWrite",
+    "unlimitedStorage"
+  ],
+  "optional_permissions": [],
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "background": {
+    "service_worker": "sw.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "probe"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+J"
+      }
+    },
+    "probe-cmd": {
+      "suggested_key": {
+        "default": "Alt+Shift+K"
+      },
+      "description": "probe 1 (G-10: limit of 4 suggested_key)"
+    },
+    "probe-cmd-2": {
+      "suggested_key": {
+        "default": "Alt+Shift+L"
+      },
+      "description": "probe 2"
+    },
+    "all_commands": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "probe 3: all_commands (catches user shortcuts with a single listener)"
+    }
+  },
+  "host_permissions": [
+    "http://127.0.0.1:8791/*",
+    "<all_urls>"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "http://127.0.0.1:8791/*"
+    ]
+  }
+}

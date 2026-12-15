@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TreeTab</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body data-theme="auto" data-scheme="full">
+  <header id="topbar" hidden>
+    <input id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter tabs">
+  </header>
+  <div id="notice" hidden><span id="notice-text"></span>
+    <button id="notice-undo" hidden title="Undo: Ctrl+Shift+T">Undo</button>
+    <button id="notice-close" aria-label="Close">×</button>
+  </div>
+  <main id="tree" role="tree" aria-label="Tab tree" tabindex="0"></main>
+  <div id="dnd-indicator" hidden></div>
+  <div id="ctxmenu" role="menu" hidden></div>
+  <footer id="bottombar">
+    <button id="newtab" title="New tab (Alt+T)">＋<span class="btn-cap">New</span></button>
+    <button id="filter-toggle" title="Filter tabs (Ctrl+F)">⌕<span class="btn-cap">Filter</span></button>
+    <button id="settings" title="Settings">⚙<span class="btn-cap">Settings</span></button>
+  </footer>
+  <script src="../vendor/qrcode.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install test tooling (jsdom)
+        run: npm install --no-audit --no-fund
+      - name: Regression gate (build + unit + jsdom + coverage + FR matrix)
+        run: bash scripts/regress.sh --quick
+      - name: No Cyrillic anywhere in tracked text files
+        run: |
+          if git grep -qP '[\x{0400}-\x{04FF}]' -- ':!*.png'; then
+            git grep -lP '[\x{0400}-\x{04FF}]' -- ':!*.png'
+            echo "ERROR: Cyrillic found in tracked text files"; exit 1
+          fi

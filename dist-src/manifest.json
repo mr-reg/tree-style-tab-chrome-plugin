@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "TreeTab",
+  "version": "0.1.0",
+  "description": "Bring order to your tabs: a vertical list in the side panel where you can see which tab was opened from which.",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "tabs", "tabGroups", "storage", "bookmarks", "contextMenus", "alarms", "clipboardRead"],
+  "background": { "service_worker": "bg/sw.js", "type": "module" },
+  "side_panel": { "default_path": "panel/panel.html" },
+  "options_page": "options/options.html",
+  "action": { "default_title": "Toggle TreeTab panel" },
+  "commands": {
+    "toggle-collapse": { "suggested_key": { "default": "Alt+Shift+T" }, "description": "Collapse/expand active tab's subtree" },
+    "new-tree-tab": { "suggested_key": { "default": "Alt+T" }, "description": "New child tab" },
+    "undo-close": { "suggested_key": { "default": "Alt+Shift+Z" }, "description": "Undo close subtree" },
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+S" }, "description": "Open/close side panel" },
+    "collapse-others": { "description": "Collapse all other branches" },
+    "close-tree": { "description": "Close subtree of the active tab" },
+    "detach-tree": { "description": "Detach active tab to a new window" },
+    "detach-subtree": { "description": "Detach subtree to window roots (keyboard)" },
+    "cycle-native-group": { "description": "Collapse/expand native group of active tab" }
+  },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "externally_connectable": { "matches": ["http://localhost/*", "http://127.0.0.1/*"] }
+}

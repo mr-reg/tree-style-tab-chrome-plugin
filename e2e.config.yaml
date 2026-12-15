@@ -1,0 +1,57 @@
+# TreeTab e2e matrix configuration. The single place to edit browser versions.
+#
+#   python3 scripts/browsers.py            — show the matrix + image status
+#   python3 scripts/browsers.py --pin 152  — refresh the milestone pin tag in e2e.lock.yaml
+#   bash scripts/docker-e2e.sh --all       — run the matrix in Docker (background mode)
+#
+# browser — browser name. The target product is Helium (a Chromium build), so the
+# version number = Chromium MILESTONE, not Helium's: Helium 0.16.2.1 = Chromium 152.
+# Docker pulls selenium/standalone-chrome of the same milestone: the same API
+# surface (chrome.sidePanel etc.) but without Helium's proprietary features — those
+# only exist in the local run on /opt/helium (bash scripts/regress.sh).
+
+defaults:
+  mode: docker            # docker | local (local = /opt/helium chromedriver, host)
+  local_binary: /opt/helium/helium
+  local_driver: /opt/helium/chromedriver
+  local_milestone: 152
+  image_repo: selenium/standalone-chrome
+  resolve: pinned         # pinned (per e2e.lock.yaml) | latest_in_branch (fresh tag)
+  pin_file: e2e.lock.yaml
+  shm_size: 2g
+  timeout_s: 1800
+  workers: 1
+
+# Matrix. enabled=true takes part in --all; tier:
+#   target  — the target browser (must be green, blocks the regression)
+#   compat  — "did it break on newer Chromium" (warn_only = doesn't fail the gate)
+browsers:
+  - name: helium-152
+    milestone: 152
+    tier: target
+    enabled: true
+  - name: chromium-159
+    milestone: 159
+    tier: compat
+    enabled: true
+    warn_only: true
+  - name: chromium-156
+    milestone: 156
+    tier: compat
+    enabled: false
+    warn_only: true
+  - name: chromium-153
+    milestone: 153
+    tier: compat
+    enabled: false
+    warn_only: true
+
+pytest:
+  paths: [test/e2e]
+  addopts: ["-q", "-p", "no:cacheprovider", "--tb=line"]
+
+coverage:
+  # V8 coverage from Selenium — local mode only (in the grid, per-session CDP
+  # gives no /json/list; see docker-e2e.sh --cov => fallthrough to the local run)
+  enabled: true
+  min_lines: 60

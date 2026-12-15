@@ -1,0 +1,163 @@
+/* FR-108: pinned-zone boundary */
+.pinned-sep { height: 0; border-top: 1px dashed color-mix(in srgb, CanvasText 30%, transparent); margin: 4px 8px; }
+/* discarded (FR-200) */
+.row.discarded .label { opacity: .55; font-style: italic; }
+.row.discarded .favicon { filter: grayscale(1); }
+/* panel.css — two themes × two schemes (FR-201/203), CSS tokens (FR-205 V1).
+   We don't copy TST colors; tokens are compatible with auto light/dark. */
+:root {
+  --bg: #ffffff; --fg: #1c1b1a; --fg-dim: #6b6a68;
+  --hover: rgba(0,0,0,.06); --active: rgba(0,0,0,.10);
+  --selected: #d9d7d4;
+  --guide: rgba(0,0,0,.18);
+  --accent: #0b62d4;
+  --danger: #c1382c;
+  --notice-bg: #fff7d6; --notice-fg: #5c4b00;
+  --row-h: 28px; --indent: 14px; --favicon: 16px;
+  --radius: 6px;
+  --font: system-ui, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1c1b1a; --fg:#fbfbfa; --fg-dim:#9b9a97; --hover:rgba(255,255,255,.07);
+    --active:rgba(255,255,255,.12); --selected:#3a3937; --guide:rgba(255,255,255,.22);
+    --notice-bg:#4d4310; --notice-fg:#ffe9a8; }
+}
+/* FR-204: built-in themes (auto by default + light/dark/contrast).
+   chrome.theme doesn't exist in Helium 152 (M0) — "follow the browser theme" = prefers-color-scheme below. */
+body[data-theme="light"] { --bg:#fff; --fg:#1c1b1a; --fg-dim:#6b6a68; --hover:rgba(0,0,0,.06);
+  --active:rgba(0,0,0,.10); --selected:#d9d7d4; --guide:rgba(0,0,0,.18); --notice-bg:#fff7d6; --notice-fg:#5c4b00; }
+body[data-theme="dark"] { --bg:#1c1b1a; --fg:#fbfbfa; --fg-dim:#9b9a97; --hover:rgba(255,255,255,.07);
+  --active:rgba(255,255,255,.12); --selected:#3a3937; --guide:rgba(255,255,255,.22); --notice-bg:#4d4310; --notice-fg:#ffe9a8; }
+body[data-scheme="compact"] { --row-h: 22px; --favicon: 14px; --indent: 11px; }
+body[data-theme="contrast"] { --bg:#000; --fg:#fff; --fg-dim:#e8e8e8; --hover:rgba(255,255,255,.18);
+  --line:#fff; --sel:rgba(255,255,255,.28); --active:rgba(255,255,255,.16); }
+body[data-theme="contrast"] .row { border-bottom: 1px solid #777; }
+body[data-pinned="icons"] .row.pinned .label,
+body[data-pinned="icons"] .row.pinned .badges .morechip { display: none; }
+body[data-pinned="icons"] .row.pinned { --row-h: 22px; }
+
+* { box-sizing: border-box; }
+html, body { margin:0; height:100%; }
+body { display:flex; flex-direction:column; background:var(--bg); color:var(--fg);
+  font: 13px/1.35 var(--font); overflow:hidden; user-select:none; }
+
+#topbar { padding:6px; border-bottom:1px solid var(--guide); }
+#filter { width:100%; padding:4px 8px; border-radius:var(--radius); border:1px solid var(--guide);
+  background:var(--bg); color:var(--fg); outline:none; }
+#filter:focus { border-color: var(--accent); }
+
+#notice { display:flex; gap:8px; align-items:center; margin:6px; padding:6px 8px;
+  background:var(--hover); color:var(--fg); border-radius:var(--radius); font-size:12px;
+  border-left:3px solid var(--accent); } /* review UX: neutral tone, accent on the left */
+#notice button { margin-left:auto; background:none; border:0; color:inherit; cursor:pointer; }
+
+main#tree { flex:1; overflow-y:auto; overflow-x:hidden; padding:4px 0; position:relative; }
+
+.row { display:flex; align-items:center; height:var(--row-h); gap:4px; padding-right:6px;
+  /* FR-101: visual level indent — app.js sets --depth */
+  padding-left:calc(var(--indent) * var(--depth, 0));
+  position:relative; white-space:nowrap; cursor:default; }
+.row:hover { background:var(--hover); }
+.row.active { background:var(--active); font-weight:600; }
+.row.selected { box-shadow: inset 0 0 0 2px var(--accent); border-radius:2px; }
+.row.hidden-filter { display:none; }
+
+.twisty { width:14px; height:100%; flex:none; display:flex; align-items:center; justify-content:center;
+  color:var(--fg-dim); font-size:9px; cursor:pointer; }
+.twisty:hover { color:var(--fg); }
+.twisty.blank { visibility:hidden; }
+
+.favicon { width:var(--favicon); height:var(--favicon); flex:none; border-radius:3px;
+  background:var(--hover); object-fit:contain; }
+.favicon.pinned-ind { background:none; font-size:11px; display:flex; align-items:center; justify-content:center; }
+
+.label { flex:1; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.row.unread .label { font-weight:600; }
+.badges { display:flex; gap:3px; color:var(--fg-dim); font-size:10px; flex:none; }
+.badges .close { cursor:pointer; opacity:.28; font-size:12px; } /* UX-rev: close is visible even without hover */
+.row:hover .badges .close, .badges .close:focus-visible { opacity:1; }
+.badges .close:hover { color:var(--danger); }
+
+/* branch guide lines (FR-202) */
+.guides { position:absolute; inset:0; pointer-events:none; }
+.guide { position:absolute; top:0; bottom:0; width:1px; background:var(--guide); }
+
+.row.dragging { opacity:.4; }
+.row.drop-into { box-shadow: inset 0 0 0 2px var(--accent); }
+.row.drop-line-before::before, .row.drop-line-after::after {
+  content:""; position:absolute; left:16px; right:6px; height:2px; background:var(--accent); }
+.row.drop-line-before::before { top:-1px; }
+.row.drop-line-after::after { bottom:-1px; }
+
+#dnd-indicator { position:fixed; z-index:50; padding:2px 8px; border-radius:var(--radius);
+  background:var(--active); border:1px solid var(--accent); pointer-events:none;
+  max-width:80%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+#ctxmenu { position:fixed; z-index:60; min-width:200px; padding:4px 0; border-radius:var(--radius);
+  background:var(--bg); border:1px solid var(--guide); box-shadow:0 4px 16px rgba(0,0,0,.25); }
+#ctxmenu .item { padding:4px 14px; display:flex; gap:8px; justify-content:space-between; }
+#ctxmenu .item:hover { background:var(--hover); }
+#ctxmenu .item .kbd { color:var(--fg-dim); }
+#ctxmenu .sep { border-top:1px solid var(--guide); margin:4px 0; }
+#ctxmenu .item.danger { color:var(--danger); }
+#ctxmenu input { width:calc(100% - 20px); margin:4px 10px; }
+
+footer#bottombar { display:flex; gap:2px; padding:4px; border-top:1px solid var(--guide); }
+footer button { flex:0 0 auto; min-width:28px; height:24px; border:0; border-radius:var(--radius);
+  background:none; color:var(--fg-dim); font-size:14px; cursor:pointer;
+  display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:0 7px; }
+/* UX-rev 2026-12: glyph-buttons are labeled — without a label nobody finds ⌕ */
+footer button .btn-cap { font-size:11px; }
+@media (max-width: 240px) { #filter-toggle .btn-cap, #settings .btn-cap { display:none; } }
+footer button:hover { background:var(--hover); color:var(--fg); }
+footer button.on { background:var(--active); color:var(--fg); }
+
+.row.group .label { font-weight:600; }
+.row.group .favicon { background:none; }
+
+/* native tab group chip (FR-405) */
+.native-chip { position:absolute; left:calc(var(--indent) * var(--depth) + 4px); bottom:1px;
+  height:3px; width:20px; border-radius:2px; opacity:.9; }
+
+.row[aria-hidden="true"] { display:none; }
+.autoscroll-edge { position:absolute; left:0; right:0; height:24px; pointer-events:none; }
+
+/* first-run (FR-701) */
+/* pinned zone (FR-108) */
+#tree.pinned-split .row.pinned-zone-head { opacity: .7; font-size: 11px; text-transform: uppercase; padding: 2px 10px; }
+/* animations off (FR-208) */
+body[data-anim="off"] * { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+/* max-depth «+K more» (FR-111) */
+.morechip { opacity: .7; font-size: 11px; padding-left: 6px; }
+
+/* FR-106: highlight by depth (TST colorize) */
+.row.l2 .label { color: color-mix(in srgb, CanvasText 90%, #4aa3ff); }
+.row.l3 .label { color: color-mix(in srgb, CanvasText 86%, #6fd08c); }
+.row.l4 .label { color: color-mix(in srgb, CanvasText 84%, #e0b34a); }
+.row.l5 .label { color: color-mix(in srgb, CanvasText 82%, #d97b7b); }
+.row.l6 .label { color: color-mix(in srgb, CanvasText 80%, #b48ce0); }
+/* FR-303: row zoom */
+#tree { --row-zoom: 1; }
+#tree .row { height: calc(var(--row-h) * var(--row-zoom)); }
+#tree .label { font-size: calc(13px * var(--row-zoom)); }
+
+/* G-03: skeleton cold-SW */
+.skeleton-row { height: 18px; margin: 4px 10px; border-radius: 4px; opacity: .45;
+  background: linear-gradient(90deg, color-mix(in srgb, CanvasText 8%, transparent) 25%,
+    color-mix(in srgb, CanvasText 16%, transparent) 50%, color-mix(in srgb, CanvasText 8%, transparent) 75%);
+  background-size: 200% 100%; animation: ttshimmer 1.2s infinite; }
+@keyframes ttshimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* review UX: recovery report + first-run limits + notice buttons */
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex;
+  align-items: center; justify-content: center; z-index: 50; }
+.modal-box { background: Canvas; color: CanvasText; border-radius: 8px; padding: 14px 16px;
+  max-width: 92%; max-height: 80%; overflow: auto; box-shadow: 0 6px 30px rgba(0,0,0,.35); font-size: 13px; }
+.fr-hint { opacity: .75; }
+.modal-box ul { padding-left: 16px; }
+.modal-box li { display: flex; gap: 8px; align-items: center; margin: 3px 0; }
+.qr-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+#notice button { margin-left: 6px; }
+
+.empty-hint { padding: 10px 14px; color: var(--fg-dim); font-size: 12px; font-style: italic; }

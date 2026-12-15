@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>TreeTab settings</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 14px/1.5 system-ui, sans-serif; margin: 0; background: Canvas; color: CanvasText; }
+main { max-width: 620px; margin: 0 auto; padding: 24px 16px 80px; }
+h1 { font-size: 20px; } h2 { font-size: 15px; margin: 28px 0 8px; border-bottom: 1px solid CanvasText; opacity:.9; padding-bottom:4px; }
+label { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 6px 0; }
+label span.hint { display:block; font-size: 12px; opacity:.65; }
+select, input[type=number] { width: 140px; }
+.row-actions { display:flex; gap:8px; margin-top:24px; }
+button { padding: 6px 14px; border-radius: 6px; border: 1px solid CanvasText; background: transparent; color: CanvasText; cursor: pointer; }
+button.primary { background: ButtonFace; }
+#status { font-size: 12px; opacity:.7; margin-left: 8px; align-self: center; }
+.section-note { font-size: 12px; opacity:.7; }
+fieldset { border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); border-radius: 8px; }
+legend { font-size: 13px; opacity:.8; }
+fieldset[data-master] > :not(legend) { opacity: 1; }
+fieldset.disabled-sec > :not(legend) { opacity: .45; pointer-events: none; }
+</style></head>
+<body><main>
+<h1>TreeTab settings</h1>
+
+<h2>Tree behaviour</h2>
+<label><span>Open tabs from links as children<span class="hint">Uses browser opener info when available (best effort).</span></span><input type="checkbox" data-key="treatOpenedTabsAsChildren"></label>
+<label><span>Expand parent when a child opens<span class="hint">Default: on.</span></span><input type="checkbox" data-key="autoAttachExpand"></label>
+<label><span>Open new tabs in background<span class="hint">Default: off. Applies to tabs this panel opens (the “+” button, Alt+T, middle click on a row) — links you click on a web page still open in the foreground.</span></span><input type="checkbox" data-key="newTabBg"></label>
+<label><span>Active tab after close<span class="hint">Default: Parent. “Parent” falls back to the next tab when there is no parent; “None” lets the browser decide.</span></span>
+  <select data-key="successorMode"><option value="parent">Parent</option><option value="next">Next</option><option value="prev">Previous</option><option value="none">None</option></select></label>
+<label><span>Ask before closing N or more tabs<span class="hint">Default: 15; 0 = never ask. Applies to “Close subtree”, “Close other tabs” and “Close tabs below”.</span></span><input type="number" min="0" data-key="closeConfirmThreshold"></label>
+<label><span>New tab position<span class="hint">Default: Inside the group, at the end. Where tabs you open from a tab are placed.</span></span>
+  <select data-key="newTabPosition"><option value="lastChild">Inside the group, at the end</option><option value="firstChild">Inside the group, at the top</option><option value="nextSibling">Next to the parent</option><option value="independent">Anywhere (not grouped)</option></select></label>
+<label><span>Keep new tabs unloaded until activated<span class="hint">Default: off. Saves memory: a new background tab loads only when you open it.</span></span><input type="checkbox" data-key="keepPending"></label>
+
+<h2>Appearance</h2>
+<label><span>Theme<span class="hint">Default: Follow system.</span></span><select data-key="theme"><option value="auto">Follow system</option><option value="light">Light</option><option value="dark">Dark</option><option value="contrast">High Contrast</option></select></label>
+<label><span>Pinned rows<span class="hint">Default: Icon + title. “Only icon” keeps pinned rows narrow.</span></span><select data-key="pinnedStyle"><option value="full">Icon + title</option><option value="icons">Only icon</option></select></label>
+<label><span>Row density<span class="hint">Default: Comfortable.</span></span><select data-key="rowDensity"><option value="full">Comfortable</option><option value="compact">Compact</option></select></label>
+<label><span>Show favicons<span class="hint">Default: on.</span></span><input type="checkbox" data-key="showFavicons"></label>
+<label><span>New tab button at panel bottom<span class="hint">Default: on.</span></span><input type="checkbox" data-key="showNewTabButton"></label>
+<label><span>Close tab on double click<span class="hint">Default: on.</span></span><input type="checkbox" data-key="closeTabOnDoubleClick"></label>
+<label><span>Scroll to the active tab<span class="hint">Default: on. When you switch tabs elsewhere, the panel scrolls to it.</span></span><input type="checkbox" data-key="autoScrollToActive"></label>
+<label><span>Drop a tab onto a pinned one pins it<span class="hint">Default: on.</span></span><input type="checkbox" data-key="dropToPin"></label>
+<label><span>Shift+Delete closes the subtree<span class="hint">Default: on. Off: Shift+Delete closes only the selected tab.</span></span><input type="checkbox" data-key="shiftDeleteClosesTree"></label>
+<label><span>Max visible tree depth<span class="hint">Default: 0 = unlimited. Deeper branches show “+N more”.</span></span><input type="number" min="0" data-key="maxDepth"></label>
+<label><span>Animations<span class="hint">Default: on. Off = no smooth animations (system “reduce motion” always wins).</span></span><input type="checkbox" data-key="anim"></label>
+<label><span>Native tab groups<span class="hint">Default: On. Off also hides their colors and turns off “Move to native group” and drag-to-group.</span></span><input type="checkbox" data-key="linkNativeGroups"></label>
+<label><span>Show QR code next to “Copy links”<span class="hint">Default: on. After “Copy links”, also show a QR code of the clipboard.</span></span><input type="checkbox" data-key="qrEnabled"></label>
+
+<h2>When you switch tabs</h2>
+<label><span>Expand the branch of the active tab<span class="hint">Default: on.</span></span><input type="checkbox" data-key="expandActiveBranch"></label>
+<label><span>Collapse other branches on activate<span class="hint">Default: off. Works together with the option above; turning it on while that one is off leaves the active tab hidden inside a collapsed branch.</span></span><input type="checkbox" data-key="collapseOthersOnActivate"></label>
+
+<h2>Auto-collapse old branches</h2>
+<fieldset data-master="autoCollapse.enabled">
+  <legend><label style="display:inline-flex"><input type="checkbox" data-key="autoCollapse.enabled" style="width:auto;margin-right:6px">Auto-collapse old branches</label></legend>
+  <label><span>Collapse a branch after (minutes) with no activity inside<span class="hint">Default: 30. How long nothing may be opened or clicked inside a branch before it collapses.</span></span><input type="number" min="1" data-key="autoCollapse.timeoutMin"></label>
+  <label><span>Exclude pinned</span><input type="checkbox" data-key="autoCollapse.excludePinned"></label>
+  <label><span>Exclude audible (muted tabs still collapse)<span class="hint">A muted tab does not count as audible.</span></span><input type="checkbox" data-key="autoCollapse.excludeAudible"></label>
+  <label><span>Exclude never-opened (unread) tabs<span class="hint">Tabs restored but never activated.</span></span><input type="checkbox" data-key="autoCollapse.excludeUnread"></label>
+</fieldset>
+
+<h2>Auto-pin old tabs</h2>
+<fieldset data-master="autoPin.enabled">
+  <legend><label style="display:inline-flex"><input type="checkbox" data-key="autoPin.enabled" style="width:auto;margin-right:6px">Auto-pin old tabs</label></legend>
+  <label><span>Pin tabs older than (minutes; 0 = off)<span class="hint">Default: 0 = off.</span></span><input type="number" min="0" data-key="autoPin.timeoutMin"></label>
+  <label><span>Never auto-pin tabs whose URL contains<span class="hint">Comma-separated fragments, e.g. mail.ru, calendar. These tabs are skipped.</span></span><input type="text" id="auto-pin-exclude" style="width:220px"></label>
+</fieldset>
+
+<h2>Session recovery</h2>
+<label><span>Notify when some tabs could not be restored<span class="hint">Default: on. A notice appears after restart if some tabs lost their parent and stayed at the top level.</span></span><input type="checkbox" data-key="recoveryNotify"></label>
+<label><span>Keep daily session backups<span class="hint">Default: on. A backup is your whole tab tree (structure + titles), once per day, newest 7 kept. Restore: panel right-click → “Session backups…”.</span></span><input type="checkbox" data-key="sessionBackup"></label>
+
+<h2>Keyboard shortcuts</h2>
+<table id="shortcuts" style="border-collapse:collapse;font-size:13px"><tbody></tbody></table>
+<div class="row-actions"><button id="open-shortcuts">Assign in browser settings…</button></div>
+<p class="section-note">Your browser owns keyboard shortcuts — this extension cannot assign them. The button above opens the browser’s shortcut editor.</p>
+
+<h2>Settings file</h2>
+<div class="row-actions">
+  <button id="export-settings">Export settings…</button>
+  <button id="import-settings">Import settings…</button>
+  <button id="restore-defaults">Restore defaults…</button>
+</div>
+
+<h2>Session</h2>
+<div class="row-actions">
+  <button id="export" class="primary">Export tabs &amp; tree…</button>
+  <button id="import">Import tabs &amp; tree…</button>
+</div>
+<label style="justify-content:flex-start"><input type="checkbox" id="import-merge" style="width:auto;margin-right:6px">When importing: merge into the current tree (off = replace it)</label>
+<p class="section-note">Exports tab titles, URLs and the tree as JSON — not cookies or logged-in sessions. Replace-import applies after a browser restart; merge-import applies immediately.</p>
+<span id="status"></span>
+
+<h2>Troubleshooting</h2>
+<div class="row-actions"><button id="logs">Show background logs</button></div>
+<pre id="logbox" style="max-height:260px;overflow:auto;font-size:11px;background:color-mix(in srgb, CanvasText 6%, transparent);padding:8px;border-radius:6px;display:none;white-space:pre-wrap"></pre>
+
+<input type="file" id="file" accept="application/json" hidden>
+<input type="file" id="file-settings" accept="application/json" hidden>
+</main>
+<script type="module" src="options.js"></script>
+</body></html>

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# build.sh — build dist/ without a bundler: MV3 tolerates ES modules in both the SW and the panel.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$root/dist"
+rm -rf "$out"
+mkdir -p "$out"
+cp -r "$root/src/." "$out/"
+cp "$root/dist-src/manifest.json" "$out/manifest.json"
+# sanity: the whole SW ESM graph must import under a mock environment (catches syntax bugs)
+OUT="$out" node --input-type=module - <<'EOF'
+const noop = () => {};
+const a = () => ({ addListener: noop });
+globalThis.chrome = {
+  runtime: { onConnect: a(), onMessage: a(), onMessageExternal: a(), getURL: (p) => p, connect: noop },
+  tabs: { query: async () => [], create: async () => ({}), remove: async () => ({}), update: async () => ({}), move: async () => ({}),
+    onCreated: a(), onRemoved: a(), onUpdated: a(), onMoved: a(), onActivated: a(), onAttached: a(), onHighlighted: a(), onSelectionChanged: a() },
+  windows: { getAll: async () => [], create: async () => ({}), getCurrent: async () => ({ id: 1 }), WINDOW_ID_CURRENT: -1,
+    onCreated: a(), onRemoved: a() },
+  tabGroups: { query: async () => [], get: async () => ({}), onUpdated: a(), onRemoved: a() },
+  storage: { local: { get: async () => ({}), set: async () => ({}), remove: async () => ({}) },
+             sync: { get: async () => ({}), set: async () => ({}) } },
+  bookmarks: { getTree: async () => [{ id: "0" }], create: async () => ({}) },
+  commands: { onCommand: a() },
+  contextMenus: { removeAll: (f) => f && f(), create: noop, onClicked: a() },
+  sidePanel: { setPanelBehavior: async () => ({}) },
+};
+await import(new URL("bg/sw.js", `file://${process.env.OUT}/`).href);
+await import(new URL("panel/app.js", `file://${process.env.OUT}/`).href).catch((e) => {
+  if (String(e).includes("document") || String(e).includes("window")) return; // the panel expects a DOM
+  throw e;
+});
+console.log("[build] ESM graph OK");
+EOF
+# prod mode: strip e2e hooks if --prod is passed
+if [[ "${1:-}" == "--prod" ]]; then
+  python3 - "$out/bg/sw.js" <<'EOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"// ---------- external trigger.*?\n(?=getService\(\))", "", s, flags=re.S)
+open(p, "w").write(s)
+EOF
+  python3 - "$out/manifest.json" <<'EOF'
+import json, sys
+p = sys.argv[1]
+m = json.load(open(p))
+m.pop("externally_connectable", None)
+json.dump(m, open(p, "w"), indent=2)
+EOF
+fi
+echo "dist: $out ($(find "$out" -type f | wc -l) files)"

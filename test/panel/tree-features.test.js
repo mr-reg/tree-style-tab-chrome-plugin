@@ -1,0 +1,302 @@
+// Tree features through the panel: FR-100..114. The panel is a live DOM, the backend a
+// live TreeService. Note: fake tabs.remove throws on sessions.remove (no mock), so the
+// "active" tab 12 is never closed in these tests; children hang off inactive nodes.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { makePanel, until, tick, dnd, menuClick, menuLabels } from "./harness.js";
+
+async function panel(opts = {}) {
+  return makePanel(async (chrome) => {
+    const spec = [["a", false], ["b", false], ["c", false], ["d", false], ["pin1", true]];
+    let id = 10;
+    for (const [name, pinned] of spec) {
+      chrome.__tabs.set(id, { id, windowId: 1, index: id - 10, url: `https://${name}.test/`,
+        title: name, active: false, pinned, audible: false, muted: false, groupId: -1,
+        status: "complete", favIconUrl: `https://${name}.test/i.ico` });
+      id++;
+    }
+    chrome.__tabs.get(12).active = true; // "c" is active
+  }, opts);
+}
+const ids = (rows) => rows.map((r) => Number(r.dataset.id));
+const ctx = (h, id) => h.rowOf(id).dispatchEvent(new h.win.MouseEvent("contextmenu", h.mouseEv(30, 30)));
+
+test("FR-100: clicking a row sends Activate with that tabId", async () => {
+  const h = await panel();
+  try {
+    await h.activateRow(10);
+    assert.equal(h.chrome.__tabs.get(10).active, true);
+  } finally { h.cleanup(); }
+});
+
+test("FR-100/202: New Tab button -> NewTab with the active tab as parent (treatOpenedTabsAsChildren)", async () => {
+  const h = await panel();
+  try {
+    await h.clickEl(h.$("#newtab"));
+    const req = h.requestsOf("NewTab").at(-1);
+    assert.ok(req, "no NewTab request; all=" + JSON.stringify(h.requests));
+    assert.equal(req.parentId, 12);
+    await until(() => h.svc.store.get(101), 1500, "node for new tab (fake create id=101)");
+    assert.equal(h.svc.store.get(101).parentId, 12);
+    await until(() => !!h.rowOf(101), 1500, "new row appears");
+  } finally { h.cleanup(); }
+});
+
+test("FR-100 (independent setting): the new tab is a root", async () => {
+  const h = await panel({ settings: { newTabPosition: "independent" } });
+  try {
+    await h.clickEl(h.$("#newtab"));
+    await until(() => h.svc.store.get(101), 1500, "new node");
+    assert.equal(h.svc.store.get(101).parentId, null);
+  } finally { h.cleanup(); }
+});
+
+test("FR-101: DnD re-parenting is stored in our own tree (not openerTabId)", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 13, 10, { mode: "into" });
+    await until(() => h.svc.store.get(13).parentId === 10, 1500, "reparented in store");
+    const node = h.svc.store.get(13);
+    assert.equal(node.parentId, 10);
+    assert.equal(h.chrome.__tabs.get(13).openerTabId, undefined); // the chrome hierarchy was not used
+    await until(() => ids(h.rows()).indexOf(13) === ids(h.rows()).indexOf(10) + 1, 1500, "DOM order");
+  } finally { h.cleanup(); }
+});
+
+test("FR-102: the twisty collapses/expands a branch", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await until(() => h.svc.store.get(11).parentId === 10, 1500, "child visible");
+    await h.clickPart(10, ".twisty");
+    await until(() => !h.rowOf(11), 1500, "child hidden");
+    assert.equal(h.svc.store.get(10).collapsed, true);
+    await h.clickPart(10, ".twisty");
+    await until(() => !!h.rowOf(11), 1500, "child back");
+  } finally { h.cleanup(); }
+});
+
+test("FR-102: context menu Collapse subtree / Expand subtree", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await dnd(h, 13, 10, { mode: "into" });
+    await until(() => h.svc.store.get(13).parentId === 10, 1500, "kids");
+    ctx(h, 10);
+    assert.ok(menuLabels(h).some((l) => /Collapse|Expand/i.test(l)), "has collapse item");
+    await menuClick(h, /Collapse/i);
+    await until(() => !h.rowOf(11) && !h.rowOf(13), 1500, "both hidden");
+    ctx(h, 10);
+    await menuClick(h, /Expand/i);
+    await until(() => !!h.rowOf(11) && !!h.rowOf(13), 1500, "both back");
+  } finally { h.cleanup(); }
+});
+
+test("FR-103: the branch auto-expands on activation (expandActiveBranch)", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await until(() => h.svc.store.get(11).parentId === 10, 1500, "child");
+    h.svc.cmdToggleCollapse({ tabId: 10, collapsed: true });
+    await until(() => !h.rowOf(11), 1500, "collapsed");
+    await h.chrome.__fire("tabs.activated", { tabId: 11, windowId: 1 });
+    await until(() => !!h.rowOf(11), 1500, "auto-expanded on activate");
+  } finally { h.cleanup(); }
+});
+
+test("FR-103: collapseOthersOnActivate collapses the neighbouring branches", async () => {
+  const h = await panel({ settings: { collapseOthersOnActivate: true } });
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await until(() => h.svc.store.get(11).parentId === 10, 1500, "child");
+    await h.chrome.__fire("tabs.activated", { tabId: 12, windowId: 1 });
+    // 12 is active (other branch); branch 10 does not contain the active tab -> collapsed
+    await until(() => h.svc.store.get(10).collapsed === true, 1500, "other branch collapsed");
+  } finally { h.cleanup(); }
+});
+
+test("FR-105: the X on a parent closes just that tab and liberates the children", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await until(() => h.svc.store.get(11).parentId === 10, 1500, "child");
+    await h.clickPart(10, ".close");
+    await until(() => !h.chrome.__tabs.has(10), 1500, "parent closed");
+    assert.ok(h.chrome.__tabs.has(11), "child survives");
+    assert.equal(h.svc.store.get(11).parentId, null);
+  } finally { h.cleanup(); }
+});
+
+test("FR-105: Close subtree from the menu closes the whole subtree", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await dnd(h, 13, 10, { mode: "into" });
+    await until(() => h.svc.store.get(13).parentId === 10, 1500, "kids");
+    ctx(h, 10);
+    await menuClick(h, /Close subtree/i);
+    await until(() => !h.chrome.__tabs.has(11) && !h.chrome.__tabs.has(13), 2000, "children closed");
+    assert.ok(h.chrome.__tabs.has(12) && h.chrome.__tabs.has(14), "unrelated tabs alive");
+  } finally { h.cleanup(); }
+});
+
+test("FR-105: Close tabs opened from this one (liberate) keeps children and makes them roots", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await until(() => h.svc.store.get(11).parentId === 10, 1500, "child");
+    ctx(h, 10);
+    await menuClick(h, /Close tabs opened from this one/i);
+    await until(() => !h.chrome.__tabs.has(10) && h.chrome.__tabs.has(11), 1500, "liberated");
+    assert.equal(h.svc.store.get(11).parentId, null);
+  } finally { h.cleanup(); }
+});
+
+test("FR-106: depth classes l0..lN on the rows", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await dnd(h, 13, 11, { mode: "into" });
+    await until(() => h.rowOf(13)?.classList.contains("l2"), 2000, "depth class l2");
+    assert.ok(h.rowOf(10).classList.contains("l0"));
+    assert.ok(h.rowOf(11).classList.contains("l1"));
+  } finally { h.cleanup(); }
+});
+
+test("FR-107: Ctrl/Shift-click multi-selection + bulk close from the context menu", async () => {
+  const h = await panel();
+  try {
+    h.rowOf(10).dispatchEvent(new h.win.MouseEvent("click", h.mouseEv(10, 10, { ctrlKey: true })));
+    h.rowOf(11).dispatchEvent(new h.win.MouseEvent("click", h.mouseEv(10, 10, { ctrlKey: true })));
+    await tick(80);
+    assert.equal(h.$$("#tree .row.selected").length, 2);
+    h.rowOf(13).dispatchEvent(new h.win.MouseEvent("click", h.mouseEv(10, 10, { shiftKey: true })));
+    await tick(80);
+    const sel = h.$$("#tree .row.selected").map((r) => Number(r.dataset.id));
+    assert.ok(sel.length >= 3, "range selected: " + sel);
+    ctx(h, 13);
+    const label = menuLabels(h).find((l) => /^Close subtree \(\d+\)$/.test(l));
+    assert.ok(label, "bulk close item present, got: " + menuLabels(h));
+    assert.equal(Number(label.match(/\((\d+)\)/)[1]), sel.length, "count matches selection");
+    await menuClick(h, /^Close subtree \(\d+\)$/);
+    await until(() => sel.every((id) => !h.chrome.__tabs.has(id)), 2000, "selection closed");
+  } finally { h.cleanup(); }
+});
+
+test("FR-107: invert selection from the context menu", async () => {
+  const h = await panel();
+  try {
+    h.rowOf(10).dispatchEvent(new h.win.MouseEvent("click", h.mouseEv(10, 10, { ctrlKey: true })));
+    h.rowOf(11).dispatchEvent(new h.win.MouseEvent("click", h.mouseEv(10, 10, { ctrlKey: true })));
+    await tick(80);
+    ctx(h, 11);
+    await menuClick(h, /Invert selection/);
+    await tick(80);
+    const sel = h.$$("#tree .row.selected").map((r) => Number(r.dataset.id));
+    assert.ok(!sel.includes(10) && !sel.includes(11), "old selection dropped");
+    assert.equal(sel.length, 3, "others inverted: " + sel);
+  } finally { h.cleanup(); }
+});
+
+test("FR-108: pinned on top with a separator; dropping onto pinned = PinTree", async () => {
+  const h = await panel();
+  try {
+    assert.ok(h.rowOf(14).classList.contains("pinned"));
+    assert.equal(h.rows()[0].dataset.id, "14", "pinned first");
+    assert.ok(h.$("#tree .pinned-sep"), "separator rendered");
+    await dnd(h, 13, 14, { mode: "into" });
+    await until(() => h.chrome.__tabs.get(13).pinned === true, 2000, "dropped tab pinned");
+  } finally { h.cleanup(); }
+});
+
+test("FR-109: New group from the context menu (rename prompt), group row", async () => {
+  const h = await panel();
+  try {
+    h.win.prompt = () => "Work";
+    ctx(h, 10);
+    await menuClick(h, /^New group$/);
+    const gid = await until(() => {
+      const g = [...h.svc.store.toJSON().nodes].find((n) => n.kind === "group");
+      return g && h.svc.store.get(10).parentId === g.id ? g.id : false;
+    }, 2000, "group node with child");
+    assert.equal(h.svc.store.get(gid).title, "Work");
+    await until(() => h.rowOf(gid), 1500, "group row rendered"); // re-render after the diff
+    assert.ok(h.rowOf(gid).classList.contains("group"), "group row rendered");
+  } finally { h.cleanup(); }
+});
+
+test("FR-109: closing a group's last child auto-deletes the group", async () => {
+  const h = await panel();
+  try {
+    const gid = h.svc.cmdNewGroup({ windowId: 1 });
+    await h.svc.cmdMoveTab({ tabId: 10, parentId: gid, windowId: 1 });
+    await until(() => !!h.rowOf(10), 1000, "row");
+    await h.clickPart(10, ".close");
+    await until(() => !h.svc.store.get(gid), 2000, "empty group pruned");
+  } finally { h.cleanup(); }
+});
+
+test("FR-111: maxDepth truncates the branch, the +N chip expands it", async () => {
+  const h = await panel({ settings: { maxDepth: 1 } });
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await dnd(h, 13, 11, { mode: "into" });
+    await until(() => h.svc.store.get(13).parentId === 11, 1500, "chain");
+    assert.ok(!h.rowOf(13), "l2 hidden under maxDepth");
+    const chipEl = await h.fresh('.row[data-id="11"] .morechip');
+    assert.ok(/\+1/.test(chipEl.textContent), "more chip +1, got: " + chipEl.textContent);
+    chipEl.dispatchEvent(new h.win.MouseEvent("click", h.mouseEv(50, 5)));
+    await until(() => !!h.rowOf(13), 1500, "expanded past limit");
+  } finally { h.cleanup(); }
+});
+
+test("FR-112: the serialized tree survives a 'restart' (store round-trip)", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await until(() => h.svc.store.get(11).parentId === 10, 1500, "stored");
+    const dump = h.svc.store.toJSON();
+    const { TreeStore } = await import("../../src/core/store.js");
+    const s2 = TreeStore.fromJSON(JSON.parse(JSON.stringify(dump)));
+    assert.equal(s2.get(11).parentId, 10);
+    // a dangling parent is repaired to null
+    const broken = { nodes: [{ id: 5, parentId: 999 }] };
+    assert.equal(TreeStore.fromJSON(broken).get(5).parentId, null);
+  } finally { h.cleanup(); }
+});
+
+test("FR-113: closing a NON-active tab leaves focus alone", async () => {
+  const h = await panel();
+  try {
+    await h.clickPart(10, ".close");
+    await until(() => !h.chrome.__tabs.has(10), 1500, "closed");
+    assert.ok(h.chrome.__tabs.get(12).active, "active tab untouched");
+  } finally { h.cleanup(); }
+});
+
+test("FR-113 (unit layer): successor parent/next/prev/none from policies", async () => {
+  const { planSuccessor } = await import("../../src/core/policies.js");
+  const { TreeStore } = await import("../../src/core/store.js");
+  const store = TreeStore.fromJSON({ nodes: [
+    { id: 2, parentId: 1 }, { id: 1, parentId: null }, { id: 3, parentId: null }] });
+  const tabs = [{ id: 1, index: 0, windowId: 1 }, { id: 2, index: 1, windowId: 1 }, { id: 3, index: 2, windowId: 1 }];
+  assert.equal(planSuccessor(store, [2], 2, tabs, "parent"), 1);      // parent of 2 is 1
+  assert.equal(planSuccessor(store, [2], 2, tabs, "next"), 3);
+  assert.equal(planSuccessor(store, [2], 2, tabs, "prev"), 1);
+  assert.equal(planSuccessor(store, [2], 2, tabs, "none"), null);
+});
+
+test("FR-114: a bulk close >= threshold asks for confirm and is cancelled", async () => {
+  const h = await panel({ settings: { closeConfirmThreshold: 2 } });
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await until(() => h.svc.store.get(11).parentId === 10, 1500, "kid");
+    let asked = null;
+    h.win.confirm = (msg) => { asked = msg; return false; };
+    ctx(h, 10);
+    await menuClick(h, /Close subtree/i); // subtree = 2 tabs, threshold 2 -> it will ask
+    await tick(120);
+    assert.ok(asked && /2/.test(asked), "confirm asked about 2 tabs, got: " + asked);
+    assert.ok(h.chrome.__tabs.has(10) && h.chrome.__tabs.has(11), "cancelled — nothing closed");
+  } finally { h.cleanup(); }
+});
