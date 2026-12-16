@@ -4,6 +4,39 @@ All notable changes to TreeTab are documented here.
 Versions follow SemVer; the build in `dist/` carries the same version as
 `dist-src/manifest.json` (guarded by `test/unit/versioning.test.js`).
 
+## [0.2.0] — 2026-12-16
+
+Usability wave from real daily use.
+
+- New Tab is now the LAST ROW of the tree (Firefox model), not a bottom bar
+  button; middle-click on it still opens the clipboard URL, long-press /
+  right-click — the action picker. A new tab opens on the browser's New Tab
+  page with the cursor in the address bar (background tabs stay blank).
+- The New tab row never parents to the selected tab (user decision): it is a
+  window action and opens at tree level; the tree attaches tabs by real
+  opener info (links, Ctrl-click), and the row menu still has an explicit
+  "New child of active". Alt+T matches the browser command and also opens a
+  root tab (it used to steal the selection's parent).
+- Fixed the "tree freezes" bug on Chromium 145: since Chrome 114 an OPEN port
+  does not keep the MV3 background alive — only traffic through it does. The
+  idle worker died after ~30 s and the panel's port was never re-registered
+  (reopening the side panel helped), so live updates stopped. The panel now
+  keeps a Ping flowing while visible and re-announces itself on every
+  reconnect; a zombie connection reloads the panel by itself.
+- Click a row = switch to the tab NOW (was: a 180 ms "maybe double-click"
+  wait that felt like dead clicks). "Double-click closes" remains an opt-in
+  setting — and the default is now off, matching the spec.
+- No tab can hide in the tree, by construction: a depth limit always expands
+  the branch containing the active tab; a filter with zero matches shows the
+  whole tree under a "No match — showing all tabs" notice; a tab with no tree
+  node (after a crash restore) renders as an orphan row instead of vanishing.
+- Pinned-strip icons are clean favicons. The old fake equalizer was painted on
+  EVERY icon whatever the tab did — it read as a barcode defect. Honest marks
+  now: animated bars only while the tab is audible, 🔇 only when muted.
+- Resilience: if the panel's connection to the background dies (a stale second
+  copy of the extension, a killed service worker), the panel says so and
+  reconnects by itself instead of silently showing dead rows.
+
 ## [0.1.0] — 2026-12-16
 
 First public build — daily-driver quality on Helium 152 (Chromium 152),

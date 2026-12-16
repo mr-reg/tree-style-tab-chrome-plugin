@@ -160,7 +160,9 @@ async function runCommand(command) {
   if (!tab) return null;
   switch (command) {
     case "toggle-collapse": { const n = svc.store.get(tab.id); svc.cmdToggleCollapse({ tabId: tab.id, collapsed: !(n?.collapsed) }); return { collapsed: !n?.collapsed }; }
-    case "new-tree-tab": { const t = await svc.cmdNewTab({ parentId: tab.id, windowId: tab.windowId, url: "about:blank" }); return { id: t.id }; }
+    case "new-tree-tab": { // FR-100: a new tab is a tree ROOT (the browser knows no better parent); foreground → the New Tab page with the cursor in the address bar
+      const t = await svc.cmdNewTab({ parentId: null, windowId: tab.windowId,
+        url: svc.settings?.newTabBg === true ? "about:blank" : undefined }); return { id: t.id }; }
     case "undo-close": return await svc.cmdUndoClose(1);
     case "collapse-others": svc.cmdCollapseAllBut({ tabId: tab.id }); return true;
     case "close-tree": return await svc.cmdCloseTree({ tabId: tab.id, mode: "cascade", confirmed: true });

@@ -29,16 +29,28 @@ test("FR-100: clicking a row sends Activate with that tabId", async () => {
   } finally { h.cleanup(); }
 });
 
-test("FR-100/202: New Tab button -> NewTab with the active tab as parent (treatOpenedTabsAsChildren)", async () => {
+test("FR-100/202 (user decision 2026-12-16): the New tab row opens a ROOT tab on the browser New Tab page", async () => {
   const h = await panel();
   try {
     await h.clickEl(h.$("#newtab"));
     const req = h.requestsOf("NewTab").at(-1);
     assert.ok(req, "no NewTab request; all=" + JSON.stringify(h.requests));
-    assert.equal(req.parentId, 12);
+    // never a child of the selected tab: "+" is a window action, the tree attaches
+    // by real openerTabId (links), and the menu has an explicit "New child of active"
+    assert.equal(req.parentId, null, "the New tab row must open at window level");
+    assert.equal(req.url, undefined, "foreground: no url -> the browser New Tab page (cursor in the address bar)");
     await until(() => h.svc.store.get(101), 1500, "node for new tab (fake create id=101)");
-    assert.equal(h.svc.store.get(101).parentId, 12);
+    assert.equal(h.svc.store.get(101).parentId, null);
     await until(() => !!h.rowOf(101), 1500, "new row appears");
+  } finally { h.cleanup(); }
+});
+
+test("FR-100: background New tab stays blank (nothing loads unseen)", async () => {
+  const h = await panel({ settings: { newTabBg: true } });
+  try {
+    await h.clickEl(h.$("#newtab"));
+    const req = h.requestsOf("NewTab").at(-1);
+    assert.equal(req.url, "about:blank");
   } finally { h.cleanup(); }
 });
 

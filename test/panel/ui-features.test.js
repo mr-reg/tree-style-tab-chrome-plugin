@@ -158,10 +158,12 @@ test("FR-301: Ctrl+B new sibling / Ctrl+T new child relative to the active tab",
   const h = await panel();
   try {
     h.treeEl.focus();
+    // FR-100 (2026-12-16): Ctrl+T mirrors the browser command — a ROOT tab, never a child
     key(h, "t", { ctrlKey: true });
-    await until(() => h.requestsOf("NewTab").some((r) => r.parentId === 10), 1500, "ctrl+T child");
+    await until(() => h.requestsOf("NewTab").some((r) => r.parentId === null), 1500, "ctrl+T root tab");
+    // Ctrl+B stays a sibling of the active tab (10 is a root here -> root parent)
     key(h, "b", { ctrlKey: true });
-    await until(() => h.requestsOf("NewTab").some((r) => r.parentId === null), 1500, "ctrl+B sibling (root parent)");
+    await until(() => h.requestsOf("NewTab").slice(1).some((r) => r.parentId === null), 1500, "ctrl+B sibling (root parent)");
   } finally { h.cleanup(); }
 });
 

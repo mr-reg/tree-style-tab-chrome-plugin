@@ -24,7 +24,7 @@ fieldset.disabled-sec > :not(legend) { opacity: .45; pointer-events: none; }
 <h1>TreeTab settings</h1>
 
 <h2>Tree behaviour</h2>
-<label><span>Open tabs from links as children<span class="hint">Uses browser opener info when available (best effort).</span></span><input type="checkbox" data-key="treatOpenedTabsAsChildren"></label>
+<label><span>Open tabs from links as children<span class="hint">Uses browser opener info when available (best effort). Only for links clicked on pages and rows in the panel — the tree root New tab button always opens at window level.</span></span><input type="checkbox" data-key="treatOpenedTabsAsChildren"></label>
 <label><span>Expand parent when a child opens<span class="hint">Default: on.</span></span><input type="checkbox" data-key="autoAttachExpand"></label>
 <label><span>Open new tabs in background<span class="hint">Default: off. Applies to tabs this panel opens (the “+” button, Alt+T, middle click on a row) — links you click on a web page still open in the foreground.</span></span><input type="checkbox" data-key="newTabBg"></label>
 <label><span>Active tab after close<span class="hint">Default: Parent. “Parent” falls back to the next tab when there is no parent; “None” lets the browser decide.</span></span>

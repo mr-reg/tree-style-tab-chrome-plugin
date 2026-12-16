@@ -19,3 +19,21 @@ test("smoke: the panel received a snapshot and rendered 3 rows", async () => {
     assert.ok(h.requestsOf("Hello").length === 1);
   } finally { h.cleanup(); }
 });
+
+test("FR-801 (Chromium 145 field bug): after a port break the panel re-sends Hello and pings to keep the SW alive", async () => {
+  const h = await makePanel(seed3);
+  try {
+    assert.equal(h.requestsOf("Hello").length, 1, "one Hello at boot");
+    // traffic keep-alive exists: the panel pings through the port (this is what
+    // resets the SW idle timer — an open port alone does NOT since Chrome 114)
+    h.win.__ttKeepAlive();
+    await until(() => h.requestsOf("Ping").length >= 1, 1500, "Ping traffic");
+    // simulate the SW dying and the port breaking: the bridge reconnects, and the
+    // NEW port must re-announce itself (Hello) — otherwise the woken SW has no
+    // port registered and live broadcasts are lost forever (the "tree freezes" bug)
+    h.killPort();
+    await until(() => h.requestsOf("Hello").length >= 2, 3000, "Hello after reconnect");
+    // and the fresh port must render again (Snapshot flows after Hello)
+    await until(() => h.treeEl.querySelectorAll(".row").length > 0, 2000, "rows after reconnect");
+  } finally { h.cleanup(); }
+});

@@ -37,11 +37,13 @@ should work (feature-detected).
 ## Install
 
 1. Build: `bash scripts/build.sh` → `dist/`
-   (or unzip a released `treetab-<version>.zip` — the zip is a release
-   artifact, not committed).
+   (or download a released `treetab-<version>.zip` and unpack it — it expands
+   to a single `treetab-<version>/` folder with `INSTALL.txt` inside; the zip
+   is a release artifact, not committed).
 2. Open `chrome://extensions` (Helium: `helium://extensions`).
 3. Enable **Developer mode**.
-4. **Load unpacked** → select `dist/`.
+4. **Load unpacked** → select `dist/` (or the unpacked `treetab-<version>/`
+   folder — the one that contains `manifest.json`).
 5. Click the TreeTab toolbar icon (or right-click a tab → Extensions →
    TreeTab → More actions). Pin the panel via the browser menu to keep it open
    across tabs.

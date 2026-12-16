@@ -234,6 +234,7 @@ export async function makePanel(seed = async () => {}, opts = {}) {
     win, doc, $, $$, rows, rowOf, svc, chrome, clip,
     requests, requestsOf, treeEl, injectErrors: () => err, broadcast, fresh, clickPart,
     setConnectHook(fn) { connectHook = fn; },
+    killPort() { for (const port of livePorts) { livePorts.delete(port); port.onDisconnect._l.forEach((f) => f()); } },
     cleanup() { dom.window.close(); },
     tick, until, keyEv, mouseEv, clickEl, activateRow,
   };

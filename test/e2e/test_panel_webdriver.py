@@ -122,7 +122,7 @@ def test_panel_boots_without_dialog(h):
             f"return getComputedStyle(document.querySelector('{sel}')).display;")
         assert vis == "none", f"{sel} must be hidden at boot, computed display={vis}"
     WebDriverWait(d, 15).until(lambda _: len(rows(d)) >= 2)
-    for sel in ("#bottombar #newtab", "#bottombar #filter-toggle", "#bottombar #settings"):
+    for sel in ("#tree #newtab", "#bottombar #filter-toggle", "#bottombar #settings"):  # FR-202: newtab is the tree row now
         b = d.find_element(By.CSS_SELECTOR, sel)
         assert b.is_enabled() and b.is_displayed(), sel
 
@@ -144,7 +144,7 @@ def test_newtab_button_creates_tab(h):
     h.panel()
     d = h.driver
     base = tab_count(h)
-    d.find_element(By.CSS_SELECTOR, "#bottombar #newtab").click()
+    d.find_element(By.CSS_SELECTOR, "#tree #newtab").click()
     wait_tab_count(h, base + 1)
     WebDriverWait(d, 15).until(lambda _: len(rows(d)) >= 3, "row for the new tab did not appear")
 

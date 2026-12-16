@@ -224,11 +224,13 @@ def test_footer_button_captions_visible(h):
     """UX-rev 2026-12: the glyph buttons in the bottom panel have visible captions."""
     h.panel()
     d = h.driver
-    for bid, cap in (("#newtab", "New"), ("#filter-toggle", "Filter"), ("#settings", "Settings")):
+    for bid, cap in (("#filter-toggle", "Filter"), ("#settings", "Settings")):
         el = d.find_element(By.CSS_SELECTOR, f"#bottombar {bid} .btn-cap")
         assert el.is_displayed() and el.text.strip() == cap, f"{bid}: caption not visible"
-    # the "plus" title honestly describes the "inside selected" mode
-    title = d.find_element(By.CSS_SELECTOR, "#bottombar #newtab").get_attribute("title")
+    # FR-202 (FF model): New tab is the last tree row with its own caption+title
+    nt = d.find_element(By.CSS_SELECTOR, "#tree #newtab")
+    assert "New tab" in nt.text, nt.text
+    title = nt.get_attribute("title")
     assert "Alt+T" in title, title
 
 

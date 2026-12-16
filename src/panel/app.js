@@ -40,11 +40,41 @@ const bridge = createBridge(
   onBridgeMessage,
   { log: (...a) => console.warn("[panel]", ...a) }
 );
-bridge.onStatus((s) => chk("bridge:" + s));
+bridge.onStatus((s) => {
+  chk("bridge:" + s);
+  // The field bug (Chromium 145): since Chrome 114 an OPEN port does not keep the
+  // SW alive — only traffic through it does. The idle SW dies after ~30 s; the port
+  // then half-breaks: commands still reach a freshly woken SW, but the port is not
+  // in its registry, so live Diff/Snapshot broadcasts never arrive (reopening the
+  // panel helped because it re-ran Hello). Fix: Hello on every connect — and keep
+  // traffic flowing so the SW never goes idle while the panel is visible.
+  if (s === "up") hello();
+});
 bridge.connect();
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !bridge.connected) bridge.connect();
+  else if (!document.hidden) keepAlivePing();
 });
+// Keep-alive by traffic: while the panel is visible, a Ping every 20 s resets the
+// SW idle timer (30 s), so the eviction never happens while the user is looking.
+// The bridge's 10 s reply timeout is the zombie watchdog: if a Ping never answers,
+// the port is not in the (woken) SW's registry — reload the panel clean.
+setInterval(() => { if (!document.hidden) keepAlivePing(); }, 20_000);
+function keepAlivePing(retry) {
+  bridge.request({ m: "Ping" }).catch((e) => {
+    if (String(e && e.message).includes("bridge down") && !retry) {
+      // clean disconnect: the bridge is already reconnecting (Hello on "up" re-registers)
+      setTimeout(() => keepAlivePing(true), 2500);
+      return;
+    }
+    // zombie port: the page is talking to nothing (SW died without closing it) —
+    // only a fresh page reliably heals this
+    showNotice("Connection to the background was lost — reopening the panel", false, 8000);
+    setTimeout(() => location.reload(), 800);
+  });
+}
+window.__ttKeepAlive = keepAlivePing; // test hook
+window.__ttBridge = bridge;          // test hook: watchdog scenarios
 
 function cmd(msg) { return bridge.request({ ...msg, id: ++reqId }); }
 
@@ -93,7 +123,7 @@ async function hello() {
   bridge.send({ m: "Hello", v: 1, windowId: state.windowId, panelId: String(Math.random()) });
   chk("hello:win=" + state.windowId);
 }
-hello();
+// hello() is sent by onStatus("up") — on first connect and after every reconnect
 
 // ---------- model helpers ----------
 function rebuild() {
@@ -338,6 +368,19 @@ function renderInner(t0) {
   // FR-108 (FF-style): pinned tabs live in their own icon strip above the tree
   renderPinnedStrip();
   treeEl.appendChild(frag);
+  // FR-201 (Firefox model): "New Tab" is not a toolbar button — it is the last
+  // row of the tree, looking like a tab. Not class="row": not a tab, invisible
+  // to DnD/selection/row-menus; hidden while filtering.
+  const s = state.settings;
+  if (s.showNewTabButton !== false && !state.filter) {
+    const nb = document.createElement("div");
+    nb.id = "newtab";
+    nb.className = "newtab-row";
+    nb.title = ntTitle(s);
+    nb.textContent = "＋ New tab";
+    initNewTabRow(nb);
+    treeEl.appendChild(nb);
+  }
   updateEmptyState();
   // FR-212: auto-scroll to the active tab (if it scrolled out of view)
   if (state.settings.autoScrollToActive !== false) {
@@ -404,11 +447,20 @@ function renderPinnedStrip() {
     if (t.favIconUrl) img.src = t.favIconUrl; else img.removeAttribute("src");
     img.draggable = false;
     cell.appendChild(img);
-    const bar = document.createElement("span");
-    bar.className = "pbars" + (t.muted ? " muted" : "");
-    if (!t.muted) { for (let k = 0; k < 5; k++) { const b = document.createElement("i"); b.style.height = (3 + ((k * 7 + (t.id || 0) * 3) % 8)) + "px"; bar.appendChild(b); } }
-    else bar.textContent = "🔇";
-    cell.appendChild(bar);
+    // The "barcode" review (2026-12-16): the fake equalizer was drawn on EVERY
+    // icon whatever the tab does — it read as a defect. Now a cell is just a
+    // favicon; sound gets an honest mark: animated bars while audible, 🔇 when muted.
+    if (t.audible) {
+      const bar = document.createElement("span");
+      bar.className = "pbars";
+      for (let k = 0; k < 3; k++) { const b = document.createElement("i"); b.style.height = (3 + ((k * 3 + (t.id || 0)) % 4)) + "px"; bar.appendChild(b); }
+      cell.appendChild(bar);
+    } else if (t.muted) {
+      const bar = document.createElement("span");
+      bar.className = "pbars muted";
+      bar.textContent = "🔇";
+      cell.appendChild(bar);
+    }
     frag.appendChild(cell);
   }
   strip.appendChild(frag);
@@ -440,6 +492,14 @@ function chip(txt) { const s = document.createElement("span"); s.textContent = t
 function countTree(id) { return (state.childMap.get(id) || []).length; }
 function unread(n, t) { return n.lastAccessed && t?.status === "complete" && !t.active && n.lastAccessed < (t.lastAccessed || 0); }
 
+function ntTitle(s) {
+  // FR-100 (2026-12-16): the row never parents to the selection — an honest,
+  // stable title beats the old "inside the selected tab" hedging
+  return state.settings?.newTabBg === true
+    ? "New tab in the background (Alt+T)"
+    : "New tab — opens the browser New Tab page (Alt+T)";
+}
+
 // ---------- settings ----------
 function applySettings() {
   const s = state.settings;
@@ -450,11 +510,11 @@ function applySettings() {
   // UX-rev 2026-12: the "＋" label is honest — in treatOpenedTabsAsChildren mode a new tab
   // from the button lands in the selected branch; the user must know this before clicking
   const nt = document.getElementById("newtab");
-  if (nt) nt.title = (s.treatOpenedTabsAsChildren !== false && [...state.tabs.values()].some((t) => t.active))
-    ? "New tab inside the selected tab (Alt+T)" : "New tab (Alt+T)";
+  if (nt) nt.title = ntTitle(s);
   $("#topbar").hidden = !state.filter;
   $("#filter").value = state.filter;
-  $("#newtab").style.display = s.showNewTabButton === false ? "none" : "";
+  // FR-202: the newtab row's existence is decided in renderInner (showNewTabButton);
+  // applySettings runs before the first render, so it must not touch the element.
 }
 
 // FR-701 (user decision 2026-12-14): the welcome overlay is removed —
@@ -1186,8 +1246,8 @@ document.addEventListener("keydown", (e) => {
       const n = state.nodeById.get(curId);
       cmd({ m: "NewTab", parentId: n?.parentId ?? null, windowId: state.windowId });
     } break;
-    case "t": if ((e.ctrlKey || e.metaKey) && !e.shiftKey && curId != null) { // FR-301: new child
-      e.preventDefault(); cmd({ m: "NewTab", parentId: curId, windowId: state.windowId });
+    case "t": if ((e.ctrlKey || e.metaKey) && !e.shiftKey) { // FR-301: new tab — window level, same as the browser command (FR-100)
+      e.preventDefault(); cmd({ m: "NewTab", parentId: null, windowId: state.windowId, url: state.settings.newTabBg === true ? "about:blank" : undefined });
     } break;
     // FR-104: keyboard moves — Alt+I/O reorder within the level, Alt+O lifts out of the parent
     case "i": if (e.altKey && !e.ctrlKey && !e.metaKey && curId != null) { e.preventDefault(); moveRelative(curId, -1); } break;
@@ -1221,21 +1281,21 @@ function setZoom(delta) { zoomLevel = Math.max(-5, Math.min(6, zoomLevel + delta
   localStorage.setItem("tt.zoom", String(zoomLevel)); applyZoom(); }
 applyZoom();
 
-// newtab button
-$("#newtab").addEventListener("auxclick", async (e) => { // FR-403: middle-click — URL from the clipboard
-  if (e.button !== 1) return;
-  e.preventDefault();
-  let text = "";
-  try { text = (await navigator.clipboard.readText()).trim(); } catch { showNotice("Clipboard not readable", false); return; }
-  const url = text.match(/^https?:\/\/\S+/)?.[0];
-  if (!url) { showNotice("Clipboard has no URL", false); return; }
-  const active = [...state.tabs.values()].find((t) => t.active);
-  cmd({ m: "NewTab", parentId: state.settings.treatOpenedTabsAsChildren !== false && active ? active.id : null,
-    windowId: state.windowId, url });
-});
-{ // FR-202: long-press/hover New Tab button = action selector
+// newtab row (FR-201, Firefox model: last row of the tree; FR-403: middle-click =
+// URL from the clipboard; FR-202: long-press / right-click = action selector).
+// Handlers live on the row itself: the row is recreated on every render.
+function initNewTabRow(nb) {
+  nb.addEventListener("auxclick", async (e) => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    let text = "";
+    try { text = (await navigator.clipboard.readText()).trim(); } catch { showNotice("Clipboard not readable", false); return; }
+    const url = text.match(/^https?:\/\/\S+/)?.[0];
+    if (!url) { showNotice("Clipboard has no URL", false); return; }
+    const active = [...state.tabs.values()].find((t) => t.active);
+    cmd({ m: "NewTab", parentId: null, windowId: state.windowId, url }); // a clipboard URL is a destination, not a child
+  });
   let pressTimer = null;
-  const nb = $("#newtab");
   const newTabMenu = (x, y) => {
     const items = [
       { label: STR.newTab, run: () => cmd({ m: "NewTab", parentId: null, windowId: state.windowId }) },
@@ -1250,6 +1310,16 @@ $("#newtab").addEventListener("auxclick", async (e) => { // FR-403: middle-click
   nb.addEventListener("pointerup", () => { if (pressTimer && pressTimer !== "done") clearTimeout(pressTimer); pressTimer = null; });
   nb.addEventListener("pointerleave", () => { if (pressTimer && pressTimer !== "done") clearTimeout(pressTimer); pressTimer = null; });
   nb.addEventListener("contextmenu", (e) => { e.preventDefault(); newTabMenu(e.clientX, e.clientY); });
+  nb.addEventListener("click", () => {
+    if (window.__ttLongPress) { window.__ttLongPress = false; return; } // long-press already opened the menu
+    // FR-100 (user decision 2026-12-16): the New tab row is a WINDOW action, never
+    // a child of the selected tab — the tree attaches by real openerTabId (a child
+    // is what Ctrl-click / middle-click on a link does in the browser).
+    // Foreground: open the browser New Tab page — the cursor lands in the address
+    // bar like in Firefox. Background: blank, nothing loads unseen.
+    const bg = state.settings.newTabBg === true;
+    cmd({ m: "NewTab", parentId: null, windowId: state.windowId, url: bg ? "about:blank" : undefined });
+  });
 }
 function openMenuAt(items, x, y) {
   ctxEl.textContent = "";
@@ -1266,11 +1336,6 @@ function openMenuAt(items, x, y) {
   ctxEl.style.left = Math.min(x, innerWidth - r.width - 4) + "px";
   ctxEl.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
 }
-$("#newtab").addEventListener("click", () => {
-  if (window.__ttLongPress) { window.__ttLongPress = false; return; } // long-press already opened the menu
-  const active = [...state.tabs.values()].find((t) => t.active);
-  cmd({ m: "NewTab", parentId: state.settings.treatOpenedTabsAsChildren !== false && active ? active.id : null, windowId: state.windowId, url: "about:blank" });
-});
 $("#settings").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
 // window switcher: Ctrl+Tab-like behavior stays with the browser; the panel tracks windows via the SW.

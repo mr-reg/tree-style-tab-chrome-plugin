@@ -114,6 +114,12 @@ footer button .btn-cap { font-size:11px; }
 footer button:hover { background:var(--hover); color:var(--fg); }
 footer button.on { background:var(--active); color:var(--fg); }
 
+/* FR-202 (Firefox model): the New tab row is the last row of the tree, not a
+   toolbar button — a dim tab-like line */
+#tree #newtab { display:flex; align-items:center; gap:6px; padding:5px 10px; margin-top:2px;
+  border-radius:var(--radius); cursor:pointer; color:var(--fg-dim); font-size:13px; user-select:none; }
+#tree #newtab:hover { background:var(--hover); color:var(--fg); }
+
 .row.group .label { font-weight:600; }
 .row.group .favicon { background:none; }
 
