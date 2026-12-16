@@ -413,9 +413,19 @@ def twisty_of(d, row):
 
 
 def open_context(d, row):
-    ActionChains(d).context_click(row.find_element(By.CSS_SELECTOR, ".label")).perform()
-    WebDriverWait(d, 5).until(
-        lambda dd: not dd.find_element(By.ID, "ctxmenu").get_attribute("hidden"))
+    # The tree repaints on every background broadcast (other tests keep tabs open,
+    # mute timers fire, ...), so a caller-held element can go stale between find and
+    # click. Retry the whole context-click cycle on StaleElementReference.
+    from selenium.common.exceptions import StaleElementReferenceException
+    for _ in range(3):
+        try:
+            ActionChains(d).context_click(row.find_element(By.CSS_SELECTOR, ".label")).perform()
+            WebDriverWait(d, 5).until(
+                lambda dd: not dd.find_element(By.ID, "ctxmenu").get_attribute("hidden"))
+            return
+        except StaleElementReferenceException:
+            time.sleep(0.2)
+    raise AssertionError("context menu: row kept going stale")
 
 
 def menu(d):
@@ -443,3 +453,60 @@ def close_context(d):
     if not m.get_attribute("hidden"):
         d.find_element(By.ID, "tree").click()
         WebDriverWait(d, 5).until(lambda dd: menu(dd).get_attribute("hidden"))
+
+
+def drag_panel_row(d, src_id, dst_id, mode="into"):
+    """Drag a tree row onto another using trusted CDP mouse events (the pointer
+    engine). mode: into (centre) | before (top edge) | after (bottom edge)."""
+    pos = d.execute_script(
+        """
+        const s = document.querySelector('#tree .row[data-id="' + arguments[0] + '"]');
+        const t = document.querySelector('#tree .row[data-id="' + arguments[1] + '"]');
+        if (!s || !t) return null;
+        const a = s.getBoundingClientRect(), b = t.getBoundingClientRect();
+        const f = arguments[2] === 'before' ? 0.1 : arguments[2] === 'after' ? 0.9 : 0.5;
+        return {x0: a.x + a.width / 2, y0: a.y + a.height / 2,
+                x1: b.x + b.width / 2, y1: b.y + b.height * f};
+        """, str(src_id), str(dst_id), mode)
+    if pos is None:
+        raise AssertionError(f"drag: rows {src_id}->{dst_id} not found")
+    # same-tab drag needs no dragstart: press, move (past 6px), release
+    cdp_mouse(d, "mousePressed", pos["x0"], pos["y0"])
+    for i in range(1, 11):
+        cdp_mouse(d, "mouseMoved",
+                  pos["x0"] + (pos["x1"] - pos["x0"]) * i / 10,
+                  pos["y0"] + (pos["y1"] - pos["y0"]) * i / 10)
+    cdp_mouse(d, "mouseReleased", pos["x1"], pos["y1"])
+
+
+def cdp_mouse(d, kind, x, y):
+    d.execute_cdp_cmd("Input.dispatchMouseEvent", {
+        "type": kind, "x": x, "y": y, "button": "left",
+        "clickCount": 1, "buttons": 1 if kind != "mouseReleased" else 0})
+
+
+def node_parent(d, row_id):
+    """parentId of a tree node by tab id — read from the SW store through a real
+    bridge port (the extension page has chrome.runtime; the panel DOM does not)."""
+    return d.execute_async_script(
+        """
+        const done = arguments[arguments.length - 1];
+        const want = String(arguments[0]);
+        const ch = chrome.runtime.connect({name: 'treetab.panel'});
+        const timer = setTimeout(() => { ch.disconnect(); done('timeout'); }, 3000);
+        ch.onMessage.addListener((m) => {
+          if (m.m !== 'Snapshot') return;
+          ch.disconnect(); clearTimeout(timer);
+          const n = (m.tree && m.tree.nodes || []).find((x) => String(x.id) === want);
+          done(n ? (n.parentId === undefined || n.parentId === null ? 'root' : String(n.parentId)) : 'gone');
+        });
+        ch.postMessage({m: 'Hello', v: 1, panelId: 'e2e'});
+        """, str(row_id))
+
+
+def wait_parent(d, row_id, expect, timeout=W):
+    """expect: 'root', a tab id, or a callable(pred)->bool."""
+    def chk(_):
+        got = node_parent(d, row_id)
+        return got if (expect(got) if callable(expect) else got == str(expect)) else False
+    return WebDriverWait(d, timeout).until(chk)

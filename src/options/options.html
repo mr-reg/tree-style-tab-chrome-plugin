@@ -7,6 +7,7 @@ body { font: 14px/1.5 system-ui, sans-serif; margin: 0; background: Canvas; colo
 main { max-width: 620px; margin: 0 auto; padding: 24px 16px 80px; }
 h1 { font-size: 20px; } h2 { font-size: 15px; margin: 28px 0 8px; border-bottom: 1px solid CanvasText; opacity:.9; padding-bottom:4px; }
 label { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 6px 0; }
+[hidden] { display: none !important; } /* a display rule below must never beat the hidden attribute */
 label span.hint { display:block; font-size: 12px; opacity:.65; }
 select, input[type=number] { width: 140px; }
 .row-actions { display:flex; gap:8px; margin-top:24px; }
@@ -35,13 +36,11 @@ fieldset.disabled-sec > :not(legend) { opacity: .45; pointer-events: none; }
 
 <h2>Appearance</h2>
 <label><span>Theme<span class="hint">Default: Follow system.</span></span><select data-key="theme"><option value="auto">Follow system</option><option value="light">Light</option><option value="dark">Dark</option><option value="contrast">High Contrast</option></select></label>
-<label><span>Pinned rows<span class="hint">Default: Icon + title. “Only icon” keeps pinned rows narrow.</span></span><select data-key="pinnedStyle"><option value="full">Icon + title</option><option value="icons">Only icon</option></select></label>
 <label><span>Row density<span class="hint">Default: Comfortable.</span></span><select data-key="rowDensity"><option value="full">Comfortable</option><option value="compact">Compact</option></select></label>
 <label><span>Show favicons<span class="hint">Default: on.</span></span><input type="checkbox" data-key="showFavicons"></label>
 <label><span>New tab button at panel bottom<span class="hint">Default: on.</span></span><input type="checkbox" data-key="showNewTabButton"></label>
 <label><span>Close tab on double click<span class="hint">Default: on.</span></span><input type="checkbox" data-key="closeTabOnDoubleClick"></label>
 <label><span>Scroll to the active tab<span class="hint">Default: on. When you switch tabs elsewhere, the panel scrolls to it.</span></span><input type="checkbox" data-key="autoScrollToActive"></label>
-<label><span>Drop a tab onto a pinned one pins it<span class="hint">Default: on.</span></span><input type="checkbox" data-key="dropToPin"></label>
 <label><span>Shift+Delete closes the subtree<span class="hint">Default: on. Off: Shift+Delete closes only the selected tab.</span></span><input type="checkbox" data-key="shiftDeleteClosesTree"></label>
 <label><span>Max visible tree depth<span class="hint">Default: 0 = unlimited. Deeper branches show “+N more”.</span></span><input type="number" min="0" data-key="maxDepth"></label>
 <label><span>Animations<span class="hint">Default: on. Off = no smooth animations (system “reduce motion” always wins).</span></span><input type="checkbox" data-key="anim"></label>

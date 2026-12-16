@@ -84,12 +84,16 @@ run_one() {  # $1=name $2=milestone $3=warn_only -> exit code of the run
   fi
   docker rm -f "$cname" >/dev/null 2>&1
   echo "[$name] rc=$rc"
-  [[ $warn == true && $rc != 0 ]] && return 0   # compat-warn doesn't fail the matrix
+  if [[ $warn == true && $rc != 0 ]]; then   # compat-warn doesn't fail the matrix,
+    WARN_FAILS="$WARN_FAILS $name"           # but the banner must SAY so
+    return 0
+  fi
   return $rc
 }
+WARN_FAILS=""
 
 BROWSERS=$($PY scripts/browsers.py --run-list)
-sel_rc=0; nrun=0; warn_fail=""
+sel_rc=0; nrun=0
 while IFS=$'\t' read -r name ms enabled warn; do
   [[ -z "$name" || "$name" == \#* ]] && continue
   if [[ "$MODE" == all && "$enabled" != true ]]; then continue; fi
@@ -105,5 +109,5 @@ while IFS=$'\t' read -r name ms enabled warn; do
 done <<< "$BROWSERS"
 if [[ "$MODE" == pull ]]; then echo "images ready"; exit 0; fi
 if [[ $nrun == 0 ]]; then echo "nothing selected (browser name or --all)"; exit 2; fi
-echo; echo "logs: $RES_DIR"; [[ $sel_rc == 0 ]] && echo "MATRIX GREEN${warn_fail:+ (warn_only failures:$warn_fail)}" || echo "MATRIX RED"
+echo; echo "logs: $RES_DIR"; [[ $sel_rc == 0 ]] && echo "MATRIX GREEN${WARN_FAILS:+ (warn_only failures:$WARN_FAILS)}" || echo "MATRIX RED"
 exit $sel_rc

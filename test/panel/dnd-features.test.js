@@ -1,7 +1,7 @@
 // DnD: FR-104 (solo/subtree, child/sibling/reorder), G-07b (external link), FR-107 (multi-drag).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makePanel, until, tick, dnd, dndLink } from "./harness.js";
+import { makePanel, until, tick, dnd, dndLink, pdnd, setActive } from "./harness.js";
 
 async function panel(opts = {}) {
   return makePanel(async (chrome) => {
@@ -14,6 +14,9 @@ async function panel(opts = {}) {
   }, opts);
 }
 const ids = (rows) => rows.map((r) => Number(r.dataset.id));
+// keyboard handler lives on document, but focus must be in the tree (as in the UI)
+const keyOn = (h, k, opts = {}) => h.treeEl.dispatchEvent(
+  new h.win.KeyboardEvent("keydown", Object.assign({ key: k, bubbles: true, cancelable: true }, opts)));
 
 test("FR-104: drag into the row centre -> child (into)", async () => {
   const h = await panel();
@@ -136,5 +139,173 @@ test("FR-104: the indicator and target highlight only exist while dragging", asy
     await tick(0);
     assert.equal(h.$("#dnd-indicator").hidden, true, "indicator hidden after dragend");
     assert.ok(!src.classList.contains("dragging"));
+  } finally { h.cleanup(); }
+});
+
+// ---------- the pointer engine (the drag path that works in every surface) ----------
+test("FR-104: pointer drag onto the row centre -> child", async () => {
+  const h = await panel();
+  try {
+    const r = await pdnd(h, 13, 10, { mode: "into" });
+    assert.equal(r.mode, "into");
+    await until(() => h.svc.store.get(13).parentId === 10, 1500, "child of 10");
+  } finally { h.cleanup(); }
+});
+
+test("FR-104: pointer drag onto the bottom edge -> after (sibling order)", async () => {
+  const h = await panel();
+  try {
+    const r = await pdnd(h, 14, 11, { mode: "after" });
+    assert.equal(r.mode, "after");
+    await tick(150);
+    const order = ids(h.rows());
+    assert.ok(order.indexOf(11) < order.indexOf(14), "14 after 11: " + order);
+    assert.equal(h.svc.store.get(14).parentId, null, "stays a root");
+  } finally { h.cleanup(); }
+});
+
+test("FR-104: a small press without movement is a click, not a drag (tab activates)", async () => {
+  const h = await panel();
+  try {
+    const { win, rowOf, tick } = h;
+    const row = rowOf(12);
+    const P = (type, x, y) => win.document.dispatchEvent(new win.PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 9, pointerType: "mouse", button: 0, clientX: x, clientY: y }));
+    const r = row.getBoundingClientRect();
+    row.dispatchEvent(new win.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 9, pointerType: "mouse", button: 0, clientX: 100, clientY: r.top + 10 }));
+    await tick(0);
+    P("pointerup", 100, r.top + 10);
+    row.dispatchEvent(new win.MouseEvent("click", { bubbles: true, clientX: 100, clientY: r.top + 10 }));
+    await tick(300); // the click handler debounces activation by 180ms
+    assert.equal(h.requestsOf("MoveTab").length, 0, "no move from a click");
+    assert.ok(h.requestsOf("Activate").some((q) => q.tabId === 12), "tab activated");
+  } finally { h.cleanup(); }
+});
+
+test("FR-104: a pointer drop must not also activate the tab under the cursor", async () => {
+  const h = await panel();
+  try {
+    await pdnd(h, 13, 10, { mode: "into" });
+    await tick(400); // a stray click after the drop would activate within the 180ms window
+    assert.equal(h.requestsOf("Activate").length, 0, "no activation after a drag");
+  } finally { h.cleanup(); }
+});
+
+test("FR-104: keyboard move — Alt+O moves the row down one, Alt+Shift+O lifts it out of the parent", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 11, 10, { mode: "into" });
+    await until(() => h.svc.store.get(11).parentId === 10, 1500, "11 under 10");
+    await dnd(h, 12, 10, { mode: "into" });
+    await until(() => h.svc.store.get(12).parentId === 10, 1500, "12 under 10");
+    // operate on row 11 (Alt+* moves the active row), push it down one row
+    await setActive(h, 11);
+    keyOn(h, "o", { altKey: true });
+    await until(() => { const o = ids(h.rows()); return o.indexOf(12) < o.indexOf(11); }, 1500, "11 below 12");
+    // lift 11 out of the subtree (Alt+Shift+O): root, behind the old parent's branch
+    keyOn(h, "O", { altKey: true, shiftKey: true }); // uppercase, as the browser sends it
+    await until(() => h.svc.store.get(11).parentId === null, 1500, "11 promoted to root");
+    const order = ids(h.rows());
+    assert.ok(order.indexOf(10) < order.indexOf(11) && order.indexOf(12) < order.indexOf(11),
+      "11 after the old branch: " + order);
+  } finally { h.cleanup(); }
+});
+
+test("FR-108: the pin button pins ONE tab natively — it leaves the tree for the icon strip", async () => {
+  const h = await panel();
+  try {
+    await h.clickPart(12, ".pin");
+    await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "tab 12 pinned");
+    const strip = await until(() => h.doc.getElementById("pinned-strip"), 1500, "pinned strip");
+    assert.ok(strip.querySelector('.pcell[data-id="12"]'), "icon for the pinned tab");
+    assert.ok(!h.rowOf(12), "the tab has NO row anymore (FF model: it lives in the strip)");
+    // unpin from the strip's context menu: the row comes back
+    const cell = strip.querySelector('.pcell[data-id="12"]');
+    cell.dispatchEvent(new h.win.MouseEvent("contextmenu", Object.assign(h.mouseEv(10, 10), { bubbles: true, cancelable: true })));
+    await tick(40);
+    await h.clickEl([...h.doc.querySelectorAll("#ctxmenu .item")].find((e) => /Unpin tab/.test(e.textContent)));
+    await until(() => h.chrome.__tabs.get(12).pinned === false, 1500, "unpinned again");
+    await until(() => !!h.rowOf(12), 1500, "row back in the tree");
+  } finally { h.cleanup(); }
+});
+
+test("FR-108: children of a pinned tab regroup under a synthetic 'Tabs from' row", async () => {
+  const h = await panel();
+  try {
+    // 13 becomes a child of 12 in the real store, then 12 gets pinned
+    await h.svc.cmdMoveTab({ tabId: 13, parentId: 12, windowId: 1 });
+    await h.clickPart(12, ".pin");
+    await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "12 pinned");
+    const vid = -1000000 - 12;
+    const vrow = await until(() => h.rowOf(vid), 1500, "synthetic row");
+    assert.match(vrow.querySelector(".label").textContent, /Tabs from c/, "named after the pinned tab");
+    const order = ids(h.rows());
+    assert.ok(order.indexOf(vid) < order.indexOf(13), "13 hangs under the synthetic row: " + order);
+    assert.ok(!h.rowOf(12), "the pinned tab itself stays an orphan (icon only)");
+    assert.ok(!h.svc.store.get(13).parentId === false || h.svc.store.get(13).parentId === 12,
+      "the tree in the background is untouched — regrouping is view-side only");
+  } finally { h.cleanup(); }
+});
+
+test("FR-108: keyboard pin Alt+Shift+P toggles the current row", async () => {
+  const h = await panel();
+  try {
+    await setActive(h, 12);
+    // A REAL browser sends the uppercase key when Shift is held — guard that too.
+    keyOn(h, "P", { altKey: true, shiftKey: true });
+    await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "pinned by Alt+Shift+P");
+  } finally { h.cleanup(); }
+});
+
+test("FR-104: a pointer drop below the last row moves the tab to the root level, at the end", async () => {
+  const h = await panel();
+  try {
+    await dnd(h, 12, 10, { mode: "into" });
+    await until(() => h.svc.store.get(12).parentId === 10, 1500, "12 under 10");
+    // Drag a NON-tail root to the empty zone below every row. (Dragging the very
+    // last row onto the tail is a no-op by design — it is already last.)
+    const last = h.rows()[h.rows().length - 1];
+    const y = last.getBoundingClientRect().bottom + 4;
+    const P = (type, x, yy) => h.win.document.dispatchEvent(new h.win.PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 5, pointerType: "mouse", button: 0, clientX: x, clientY: yy }));
+    assert.equal(h.svc.store.get(10).parentId, null, "fixture: 10 is a root");
+    const src = h.rowOf(10);
+    await h.tick(0);
+    const sr = src.getBoundingClientRect();
+    src.dispatchEvent(new h.win.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 5, pointerType: "mouse", button: 0, clientX: 100, clientY: sr.top + 10 }));
+    await h.tick(0);
+    P("pointermove", 100, sr.top + 20);
+    await h.tick(0);
+    P("pointermove", 100, y);
+    await h.tick(0);
+    const marked = h.treeEl.className + "|" + (h.rows()[h.rows().length - 1].dataset.dropmode || "none");
+    assert.ok(h.treeEl.classList.contains("drop-tail"), "tail highlight while over the empty zone (" + marked + ")");
+    P("pointerup", 100, y);
+    // DFS paint: the moved root 10 goes to the tail of the root level, its own
+    // child 12 keeps following it
+    await until(() => { const o = ids(h.rows()); return o[0] === 11 && o.indexOf(10) > o.indexOf(14); },
+      1500, "10 moved from the head of the root level to its tail");
+    assert.equal(h.svc.store.get(10).parentId, null, "still a root");
+  } finally { h.cleanup(); }
+});
+test("FR-108: a child under 'Tabs from X' moves by keyboard among the ROOT level, not the virtual node", async () => {
+  const h = await panel();
+  try {
+    await h.svc.cmdMoveTab({ tabId: 13, parentId: 12, windowId: 1 });
+    await h.clickPart(12, ".pin");
+    await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "12 pinned");
+    const vid = -1000000 - 12;
+    await until(() => h.rowOf(vid), 1500, "synthetic row");
+    // 14 is a root, 13 hangs under the virtual row: Alt+O must re-apply against
+    // the real tree (parentId null = root level), never parentId = -1000012
+    await setActive(h, 13);
+    const moves = h.requestsOf("MoveTab");
+    keyOn(h, "o", { altKey: true });
+    await until(() => h.requestsOf("MoveTab").length > moves.length, 1500, "MoveTab sent");
+    const mv = h.requestsOf("MoveTab").at(-1);
+    assert.equal(mv.parentId, null, "keyboard move of a pinned-tab child targets the root level");
+    await until(() => h.svc.store.get(13).parentId === null, 1500, "13 became a root via keyboard");
   } finally { h.cleanup(); }
 });

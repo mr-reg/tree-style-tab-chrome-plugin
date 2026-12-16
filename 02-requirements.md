@@ -44,11 +44,11 @@ FR-000 acceptance:
 | FR-101 | The hierarchy is stored in our own tree (parent per tab), **not** only in `openerTabId` (see 04 §G-01: `openerTabId` is lost when the parent closes) | M | A1, A12 |
 | FR-102 | Collapse/expand: tree, recursively, all; hotkeys and clicks on the arrow | M | A2 |
 | FR-103 | On tab activation: auto-expand its branch + auto-collapse the rest (switchable off) | S | A2, config_auto |
-| FR-104 | Drag&drop inside the panel: moving solo / the whole tree, into-child / next-sibling, reorder; drop zone indicators | M | A3 |
+| FR-104 | Drag&drop inside the panel: moving solo / the whole tree, into-child / next-sibling / to the target's level, drop below the list = to the root end, reorder; drop zone indicators. Engine: pointer events (works in the side panel), keyboard moves Alt+I/O, Alt+Shift+O = out of the parent | M | A3 |
 | FR-105 | Closing a parent: 5 policies (close tree / liberate / promote first / promote all / replace-with-group-tab), separately for "closed from the panel" and "closed from outside (native tabbar, Ctrl-W, other extensions)" | M | A5, A6 |
 | FR-106 | Moving a parent from outside → preserving/repairing the tree ("fix up tree" per a switchable policy) | S | A6, config_fixup |
 | FR-107 | Multiselect: Ctrl/Shift-click, select-all within a level, invert; bulk operations (close/mute/reload/unload/move/bookmark) over the selected set | M | A10 |
-| FR-108 | A pinned zone at the top (a separate container), drop-to-pin, optionally "icon only" | M | A9, I7 |
+| FR-108 | Firefox-model pinning: a pinned tab leaves the tree and becomes an icon in the top strip (click=switch, middle-click=close, right-click=unpin); its children regroup under a synthetic "Tabs from X" row; pin from the row button and Alt+Shift+P. (The old subtree-pin zone was rejected by the user as unrecognisable.) | M | A9, I7 |
 | FR-109 | Group tab: a parent tab acting as a group with a title, auto-title, collapse, closing when children run out, "close when ≤N children" | S | A7 |
 | FR-110 | Integration with native Chromium groups: colour/title/collapsed, "drop onto head area → create group", collapsed-state synchronization | S | G1, G3 |
 | FR-111 | Maximum depth (number of indent levels / ∞) with a visual "+N more" | C | A8 |

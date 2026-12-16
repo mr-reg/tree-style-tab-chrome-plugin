@@ -12,8 +12,9 @@ REQ = os.path.join(ROOT, "02-requirements.md")
 # phase in e2e.py/e2e_dnd.py -> which FRs it guards. Key — FR.
 E2E_LINK = {
     "FR-101": "e2e.py:dfs/mirror + e2e_dnd.py",
-    "FR-104": "e2e_dnd.py (A7 synthetic DnD)",
+    "FR-104": "e2e_dnd.py (A7 synthetic DnD) + test_drag_pin_webdriver.py (live pointer drag)",
     "FR-107": "e2e_dnd.py (multi-drag)",
+    "FR-108": "test_drag_pin_webdriver.py (native pin -> strip, keyboard pin, synthetic children row)",
     "FR-115": "e2e.py:undo",
     "FR-117": "e2e.py:group (native group)",
     "FR-120": "e2e_dnd.py:group-tab",

@@ -97,3 +97,47 @@ Rejected: renaming "subtree" wholesale (it would cost more menu room than it buy
 tooltip closes the risk), merging Undo/Reopen (different sources — our own undo stack vs
 the sessions API; renamed separately), collapsing the two FR-103 checkboxes into one
 select (behaviour preserved, dependency described in the hint).
+
+## Wave 3 (2026-12-15): pinning & tree dragging (user report)
+
+User report: "there is no tab pinning at all like Firefox had" and "I cannot drag
+trees". Validated against the code: the pin existed only as a context-menu item; row
+DnD was HTML5-based (`draggable=true`), and in the side panel Chromium's native drag
+machinery swallows the pointer stream — drags start on the desktop but produce no
+usable drop. Rejected the "it is Chromium, nothing we can do" reading: a
+pointer-events engine works everywhere.
+
+| # | Finding (persona) | Change | Test |
+|---|---|---|---|
+| 31 | Drag does nothing in the side panel (Denis's DOM check: rows never got `.dragging`) | row movement moved to pointer events (press -> 6px -> move -> release); HTML5 handlers kept only for external drags (link -> row, G-07b); one shared zone/drop logic for both engines | 7 new jsdom tests + 3 live matrix tests (trusted CDP mouse) |
+| 32 | `draggable=true` actively broke pointer dragging (native drag ate `pointerup`) | removed `draggable` from rows (they remain drop targets) | live drag test flips from NOTHING CHANGED to child-of-target |
+| 33 | Edge-drop of a child onto another level did nothing ("reparent rejected" swallowed) | `cmdMoveTab` now honours an explicit `parentId:null` together with `refTabId` — "move out of the parent" works from the panel and from selfcheck alike | unit + jsdom + live liberation test |
+| 34 | Pin hidden in the context menu (Marina: menu hunting; "Pin subtree" wording risks the close-half reading) | a pin button on every row (hover/on), `Alt+Shift+P`; drop-onto-pinned still pins the dragged tab (FR-108 unchanged) | jsdom + 2 live matrix tests |
+| 35 | Nowhere to drag a tab to make it a root again (Olga: "into a parent — yes; back out — no") | a drop below the last row (empty tree space) moves to the root level at the end, with its own highlight | jsdom tail test |
+| 36 | No keyboard moves at all (Denis) | `Alt+I`/`Alt+O` reorder within the level, `Alt+Shift+O` lift out of the parent; keys are case-normalized (Shift sends uppercase — found live, jsdom could not see it) | jsdom tests send the real uppercase keys |
+| 37 | A dead grey-blue rectangle with an × sits at the top of the panel; clicking does nothing (Olga: "is it broken? should I press it?") | root cause: `#notice { display:flex }` is an author rule and beats the browser's `[hidden]{display:none}` (UA rules are lower priority) — the notice bar rendered empty but visible forever, and its × "click" only set an attribute CSS ignored. Global `[hidden]{display:none !important}` guard in panel/group-tab/options CSS | e2e boot check: computed display of #notice/#topbar must be `none`; unit gate parses shipped CSS and fails on an unguarded display rule |
+Rejected: expand-on-hover while dragging a collapsed node (the drop marker already
+names the target; an expand timer would fire against the user's intent half the time).
+Reverted mid-wave: `Alt+P` — a bare Alt is eaten by window managers before the page
+sees it; the binding is `Alt+Shift+P`.
+
+## Wave 4 — pinning redone the Firefox way (user request)
+
+The user's verdict on the previous design was blunt: "this whole tree-pinning
+mechanism — throw it out; tab pinning like in Firefox — missing". He is right, and the
+review agrees: subtree-pinning was a power tool nobody could name — it pinned the
+tab AND its descendants, which reads as a bug, not a feature. Firefox's model is:
+pin any tab with one click → it leaves the tab list and becomes an icon in the top
+strip. What was rebuilt:
+
+| # | Finding | Change | Test |
+|---|---------|--------|------|
+| 38 | Subtree-pinning rejected by the user as unrecognisable; pinning one tab must be one click | `PinTree` (subtree) removed; one tab = one native pin; the row's 📌 and Alt+Shift+P do exactly that | jsdom + live matrix |
+| 39 | Pinned tabs should be icons, not rows (Firefox model) | a new icon strip above the tree: favicon + audio equalizer; click = switch, middle-click = close, right-click = Unpin/Reload/Close; it renders only while something is pinned | jsdom strip test + live matrix (strip appears, row disappears, unpin returns it) |
+| 40 | Tabs opened from a pinned tab would dangle without a parent (Firefox solves this with a virtual parent; user chose the simpler constant variant) | always one synthetic «Tabs from X» row heading the tree, the whole pinned-tab progeny lives under it; the pinned tab itself stays an orphan — its icon is its row; the real background tree is untouched, the regrouping is view-side | jsdom (synthetic row, real parent preserved) + live matrix (window.open from the pinned tab lands under the synthetic row, store parent stays = pinned tab) |
+| 41 | Display reparenting must never leak into commands | MoveTab from keyboard/drop under a virtual row sends the REAL parent (root level); Alt+Shift+O on such a child is a no-op; the synthetic row has no context menu and no close button | jsdom keyboard-move test (parentId === null in the request) |
+| 42 | Helium caps suggested_key at 4 (FR-300) — the browser-level pin hotkey silently killed the extension | the `pin-tab` command ships without a suggested key (assignable manually); Alt+Shift+P keeps working inside the panel via the JS handler | FR-300 unit gate (kept green) |
+
+Rejected: keeping both models behind a setting (two ways to pin = a manual page,
+and the old one was rejected, not merely disliked). Dropped settings: `pinnedStyle`
+(rows do not exist), `dropToPin` (no pinned row to drop onto).

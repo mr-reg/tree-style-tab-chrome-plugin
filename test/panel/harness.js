@@ -29,6 +29,19 @@ const mouseEv = (x, y, opts = {}) => Object.assign(
   { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }, opts);
 
 /**
+ * Row keyboard tests need a real "active" tab: the fake chrome.tabs.update does not
+ * switch activation, and the panel resolves the current row through tabs.active.
+ * Flip the flag, push a Diff and wait for .active to reach the row.
+ */
+export async function setActive(h, id) {
+  for (const t of h.chrome.__tabs.values()) t.active = t.id === id;
+  h.svc.live.onActivated(id, 1); // the Diff renders from the service's live cache
+  h.broadcast();
+  await until(() => h.doc.querySelector("#tree .row.active")?.dataset.id === String(id),
+    1500, "row " + id + " active");
+}
+
+/**
  * Boots the panel in jsdom with a live backend.
  * @param seed  async (chrome) => creates tabs before the panel starts
  * @param opts  { settings: {...additions to settings.v1}, treeOpts }
@@ -126,12 +139,32 @@ export async function makePanel(seed = async () => {}, opts = {}) {
   }
   win.DataTransfer = FDt;
   win.DragEvent = FDragEvent;
+  // Pointer events (the panel's primary drag engine) + hit testing for jsdom:
+  // rows have synthetic geometry y = 10 + 20*i, x in [0,200] — hit-test that.
+  doc.elementFromPoint = (x, y) => {
+    const rs = [...doc.querySelectorAll("#tree .row")];
+    for (let i = 0; i < rs.length; i++) {
+      const top = 10 + i * 20;
+      if (y >= top && y < top + 20 && x >= 0 && x <= 200) return rs[i];
+    }
+    return null;
+  };
+  if (!win.PointerEvent) {
+    win.PointerEvent = class FPointerEvent extends win.MouseEvent {
+      constructor(type, init = {}) { super(type, init); this.pointerId = init.pointerId ?? 1; this.pointerType = init.pointerType || "mouse"; }
+    };
+  }
   // jsdom without layout: all rects are zero → drop-mode would compute from clientY dividing by 0.
   // Give rows a deterministic geometry: y = 10 + 20*i, h = 20.
   win.__layoutRows = () => {};
   const proto = win.Element.prototype;
   const origRect = proto.getBoundingClientRect;
   proto.getBoundingClientRect = function () {
+    if (this.id === "tree") {
+      // the tree container: tall enough for any test list, x in [0,200]
+      return { x: 0, y: 0, top: 0, left: 0, right: 200, bottom: 10000, width: 200, height: 10000,
+        toJSON() { return this; } };
+    }
     if (this.classList && this.classList.contains("row") && this.parentNode) {
       // row i: top = 10 + 20*i (i — ordinal position among .row siblings)
       const sibs = [...this.parentNode.children].filter((c) => c.classList.contains("row"));
@@ -234,6 +267,37 @@ export async function dnd(h, srcId, dstId, { mode = "into", dt = null } = {}) {
   await tick(60); // let the Diff stream repaint the DOM (rAF ~16ms x2), otherwise the next
                  // dnd/click would see stale rows (twisty blank etc.)
   return { mode: dst.dataset.dropmode };
+}
+
+// Pointer-engine drag: press on src row, move to the chosen point of dst, release.
+// mode: into (centre) | before (top edge) | after (bottom edge).
+export async function pdnd(h, srcId, dstId, { mode = "into" } = {}) {
+  const { win, rowOf, tick } = h;
+  const frac = mode === "into" ? 0.5 : mode === "before" ? 0.1 : 0.9;
+  const rowY = (el) => {
+    const sibs = [...el.parentNode.children].filter((c) => c.classList.contains("row"));
+    return 10 + sibs.indexOf(el) * 20;
+  };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const src = rowOf(srcId), dst = rowOf(dstId);
+    const y0 = rowY(src) + 10;
+    const y1 = rowY(dst) + 20 * frac;
+    const P = (type, x, y) => win.document.dispatchEvent(new win.PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 7, pointerType: "mouse", button: 0, clientX: x, clientY: y }));
+    src.dispatchEvent(new win.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 7, pointerType: "mouse", button: 0, clientX: 100, clientY: y0 }));
+    await tick(0);
+    P("pointermove", 100, y0 + 8); // past the 6px threshold
+    await tick(0);
+    P("pointermove", 100, y1);
+    await tick(0);
+    const marked = dst.dataset.dropmode;
+    P("pointerup", 100, y1);
+    await tick(60);
+    if (marked) return { mode: marked };
+    await tick(25);
+  }
+  return { mode: "no-drop" };
 }
 
 // Drag with an external link (G-07b): text/uri-list without internal dragIds.

@@ -194,18 +194,29 @@ test("FR-107: invert selection from the context menu", async () => {
     await tick(80);
     const sel = h.$$("#tree .row.selected").map((r) => Number(r.dataset.id));
     assert.ok(!sel.includes(10) && !sel.includes(11), "old selection dropped");
-    assert.equal(sel.length, 3, "others inverted: " + sel);
+    // the pinned tab 14 has no row (FR-108) — inverting selects the two free tabs
+    assert.equal(sel.length, 2, "others inverted: " + sel);
+    assert.ok(!sel.includes(14), "a pinned tab cannot be selected from a tree it is not in");
   } finally { h.cleanup(); }
 });
 
-test("FR-108: pinned on top with a separator; dropping onto pinned = PinTree", async () => {
+test("FR-108: a pinned tab has NO row — it is an icon in the strip on top", async () => {
   const h = await panel();
   try {
-    assert.ok(h.rowOf(14).classList.contains("pinned"));
-    assert.equal(h.rows()[0].dataset.id, "14", "pinned first");
-    assert.ok(h.$("#tree .pinned-sep"), "separator rendered");
-    await dnd(h, 13, 14, { mode: "into" });
-    await until(() => h.chrome.__tabs.get(13).pinned === true, 2000, "dropped tab pinned");
+    assert.ok(!h.rowOf(14), "pinned tab is not a tree row");
+    const strip = h.doc.getElementById("pinned-strip");
+    assert.ok(strip, "strip rendered");
+    const cell = strip.querySelector('.pcell[data-id="14"]');
+    assert.ok(cell, "icon cell for pinned tab 14");
+    assert.ok(!h.doc.getElementById("pinned-strip").hidden, "strip visible while pinned tabs exist");
+    // click the icon = activate that tab
+    await h.clickEl(cell);
+    assert.ok(h.requestsOf("Activate").some((r) => r.tabId === 14), "click activates the pinned tab");
+    // with no pinned tabs left, the strip must not linger (empty box = the old bug)
+    h.chrome.__tabs.get(14).pinned = false;
+    h.svc.live.onUpdated(14, { pinned: false });
+    h.broadcast();
+    await until(() => h.doc.getElementById("pinned-strip").hidden, 1500, "strip hides when nothing is pinned");
   } finally { h.cleanup(); }
 });
 

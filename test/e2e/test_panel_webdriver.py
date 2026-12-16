@@ -114,6 +114,13 @@ def test_panel_boots_without_dialog(h):
     h.panel()
     d = h.driver
     assert "firstrun" not in d.page_source, "the welcome dialog came back"
+    # FR-800 regression: a `display:flex` author rule beats the UA
+    # `[hidden]{display:none}` — the notice/topbar showed as dead empty bars at
+    # the top of the panel (user report). Check computed visibility, not attr.
+    for sel in ("#notice", "#topbar"):
+        vis = d.execute_script(
+            f"return getComputedStyle(document.querySelector('{sel}')).display;")
+        assert vis == "none", f"{sel} must be hidden at boot, computed display={vis}"
     WebDriverWait(d, 15).until(lambda _: len(rows(d)) >= 2)
     for sel in ("#bottombar #newtab", "#bottombar #filter-toggle", "#bottombar #settings"):
         b = d.find_element(By.CSS_SELECTOR, sel)
@@ -270,7 +277,7 @@ def test_close_notice_offers_undo_and_undo_restores(h):
 
 
 # ================================================================ context menu
-REQUIRED_MENU = ["New Tab", "New group", "Reload subtree", "Pin subtree",
+REQUIRED_MENU = ["New Tab", "New group", "Reload subtree", "Pin tab",
                  "Duplicate", "Copy links", "Bookmark subtree", "Close Other"]
 
 
@@ -338,10 +345,15 @@ def test_context_menu_pin_and_unpin(h):
         ts = tabs_with(h, "bravo")
         return ts[0]["pinned"] if ts else None
     open_context(d, wait_label(d, "Bravo"))
-    menu_click(d, r"Pin subtree")
+    menu_click(d, r"Pin tab$")
     WebDriverWait(d, LONG).until(lambda _: bravo_pinned() is True)
-    open_context(d, wait_label(d, "Bravo"))
-    menu_click(d, r"Unpin subtree")
+    # the pinned tab is no longer a row (FR-108): unpin through the strip menu
+    WebDriverWait(d, LONG).until(lambda dd: dd.execute_script(
+        "return !!document.querySelector('#pinned-strip .pcell');"), "strip did not appear")
+    d.execute_script(
+        "document.querySelector('#pinned-strip .pcell')"
+        ".dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}));")
+    menu_click(d, r"Unpin tab")
     WebDriverWait(d, LONG).until(lambda _: bravo_pinned() is False)
 
 

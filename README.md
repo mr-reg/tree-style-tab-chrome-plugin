@@ -14,6 +14,9 @@ should work (feature-detected).
 - vertical tree: every tab is shown under the tab that opened it (the opener
   link survives restarts and session restores), collapse/expand, drag & drop
   re-parenting and re-ordering;
+- Firefox-model pinning: one click pins a tab natively — it leaves the tree and
+  joins the icon strip on top (click switches, middle-click closes, right-click
+  unpins); tabs opened from a pinned tab regroup under a "Tabs from X" row;
 - the native tab strip mirrors the tree order (DFS), so keyboard/OS-level tab
   switching follows the tree;
 - close semantics that do not surprise: "Close tabs opened from this one",
@@ -23,7 +26,9 @@ should work (feature-detected).
   (audio/pinned), session pruning of orphans;
 - share a subtree as QR / copy as Markdown list, bookmarks import into tree;
 - keyboard-first: every command has a shortcut (`Alt+T` new child tab,
-  `Alt+Shift+T` collapse subtree, `Alt+Shift+Z` undo close, …);
+  `Alt+Shift+T` collapse subtree, `Alt+Shift+Z` undo close, `Alt+I`/`Alt+O`
+  move the tab up/down its level, `Alt+Shift+O` lift it out of its parent,
+  `Alt+Shift+P` native pin; dragging a tab needs no modifier — press and move);
 - settings page with live theme, sensible defaults, per-section guards,
   "Restore defaults…";
 - recovery: after a browser crash or an extension update the tree is rebuilt

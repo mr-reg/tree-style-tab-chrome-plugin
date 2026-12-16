@@ -170,6 +170,7 @@ async function runCommand(command) {
       const r = await svc.cmdMoveTab({ tabId: tab.id, parentId: null, refTabId: null, windowId: tab.windowId });
       return r ?? true; }
     case "cycle-native-group": return svc.cmdCycleNativeGroup(tab);
+    case "pin-tab": return await svc.cmdPinTab(tab.id, tab.pinned === false); // FR-108: works with the browser focused too
     default: throw new Error("unknown command: " + command);
   }
 }

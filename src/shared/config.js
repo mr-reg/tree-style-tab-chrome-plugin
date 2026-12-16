@@ -9,7 +9,6 @@ export const SETTINGS_VERSION = 1;
 export const DEFAULTS = {
   version: SETTINGS_VERSION,
   // general
-  pinnedStyle: "full",           // FR-108: full | icons ("icon only")
   showNewTabButton: true,        // FR-106
   autoAttachExpand: true,        // FR-117
   closeTabOnDoubleClick: true,   // FR-109
@@ -37,7 +36,6 @@ export const DEFAULTS = {
   newTabPosition: "lastChild",   // lastChild|firstChild|nextSibling|independent
   keepPending: false,            // FR-401: create unloadable tabs and sleep them on activation
   autoScrollToActive: true,      // UX-rev 2026-12: was eternally undefined !== false (always in)
-  dropToPin: true,               //   these are real settings with UI now
   shiftDeleteClosesTree: true,   //
   expandActiveBranch: true,      // FR-103: auto-expand the branch of the active tab
   collapseOthersOnActivate: false, // FR-103: + auto-collapse the rest

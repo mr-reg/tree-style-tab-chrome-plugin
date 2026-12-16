@@ -29,6 +29,8 @@ const state = {
   filter: "",
   nodeById: new Map(),
   childMap: new Map(),
+  pinnedVirtual: new Set(), // FR-108: synthetic parent ids for pinned tabs' children
+  pinnedCollapsed: new Set(), // FR-108: owners (pinned tab ids) whose virtual row is collapsed
 };
 
 // ---------- bridge ----------
@@ -95,15 +97,72 @@ hello();
 
 // ---------- model helpers ----------
 function rebuild() {
-  state.nodeById = new Map(state.tree.nodes.map((n) => [n.id, n]));
+  // shallow copies: the pinned transform below reparents nodes for display, and
+  // rebuild() runs many times per snapshot — state.tree (SW data) is never mutated
+  state.nodeById = new Map(state.tree.nodes.map((n) => [n.id, { ...n }]));
   state.childMap = new Map();
-  for (const n of state.tree.nodes) {
+  for (const n of state.nodeById.values()) {
     const k = n.parentId ?? null;
     if (!state.childMap.has(k)) state.childMap.set(k, []);
     state.childMap.get(k).push(n.id);
   }
   for (const [k, arr] of state.childMap)
     arr.sort((a, b) => (state.nodeById.get(a).ordinal ?? 0) - (state.nodeById.get(b).ordinal ?? 0) || a - b);
+
+  // FR-108 (FF-style): a pinned tab leaves the tree — it becomes an icon in the
+  // strip. Its children (whole subtrees) move under one synthetic parent
+  // ("Tabs from X"), so tabs opened from a pinned tab never dangle. The pinned
+  // tab itself stays an orphan: the strip icon is its only representation.
+  // Synthetic ids live below -1_000_000, clear of tab-group ids (gid uses -10^6).
+  state.pinnedVirtual = new Set();
+  state.rowsSkip = new Set();
+  for (const t of state.tabs.values()) {
+    if (!t.pinned) continue;
+    const P = state.nodeById.get(t.id);
+    if (!P || P.kind !== "tab") continue;
+    state.rowsSkip.add(t.id);
+    const vid = -1000000 - t.id;
+    const kids = state.childMap.get(t.id) || [];
+    if (!kids.length) { // FF behaviour: a pinned tab without children is just the strip
+      // icon — no synthetic row, and no orphan branch. Hanging P under its (hidden,
+      // keyless) virtual node keeps the childless state derivable: if a child shows
+      // up later, the same virtual node reappears with it.
+      if (P.parentId != null && P.parentId !== vid) {
+        const sib = state.childMap.get(P.parentId);
+        if (sib) { const i = sib.indexOf(t.id); if (i >= 0) sib.splice(i, 1); }
+      }
+      P.parentId = vid;
+      state.childMap.set(t.id, []);
+      state.childMap.set(vid, [t.id]); // hidden: no vnode => walk() never reaches it
+      continue;
+    }
+    if (!state.nodeById.has(vid)) {
+      const vnode = { id: vid, kind: "pinned-virtual", parentId: null, ordinal: P.ordinal ?? 0, pinnedOwner: t.id, collapsed: false };
+      state.nodeById.set(vid, vnode); // view-side only: never pushed into state.tree
+      (state.childMap.get(null) || state.childMap.set(null, []).get(null)).push(vid);
+      state.pinnedVirtual.add(vid);
+    }
+    const vkids = state.childMap.get(vid) || state.childMap.set(vid, []).get(vid);
+    for (const c of kids) { // P's children -> under the virtual node
+      const cn = state.nodeById.get(c); if (cn) cn.parentId = vid;
+      vkids.push(c);
+    }
+    state.childMap.set(t.id, []);
+    if (P.parentId != null && P.parentId !== vid) { // P: detach from its old parent, hang (skipped) under its virtual
+      const sib = state.childMap.get(P.parentId);
+      if (sib) { const i = sib.indexOf(t.id); if (i >= 0) sib.splice(i, 1); }
+      P.parentId = vid;
+    }
+    vkids.push(t.id); // P stays an orphan: rowsSkip hides it, the icon is its row
+    vkids.sort((a, b) => (state.nodeById.get(a).ordinal ?? 0) - (state.nodeById.get(b).ordinal ?? 0) || a - b);
+  }
+  const rootsArr = state.childMap.get(null) || [];
+  rootsArr.sort((a, b) => (state.nodeById.get(a).ordinal ?? 0) - (state.nodeById.get(b).ordinal ?? 0) || a - b);
+}
+function isCollapsed(n) {
+  // FR-108: the virtual "Tabs from X" row is a panel-side fiction: no tree node
+  // exists in the SW, so its collapse state lives in state.pinnedCollapsed.
+  return n.kind === "pinned-virtual" ? state.pinnedCollapsed.has(n.pinnedOwner) : !!n.collapsed;
 }
 function visibleRows() {
   const maxD = (state.settings.maxDepth | 0) || 0; // FR-111
@@ -113,15 +172,17 @@ function visibleRows() {
     const kidsN = (state.childMap.get(id) || []).length;
     const truncated = maxD > 0 && depth >= maxD && kidsN > 0 && !state.deeper.has(id);
     out.push({ id, depth, node: n, ancestors, truncated });
+    const collapsed = isCollapsed(n);
     // with an active filter, collapsed branches are skipped visually (as in TST): a match
     // must not hide behind someone else's "collapse"; the real collapse state is untouched
-    if ((!n.collapsed || state.filter) && !truncated)
+    if ((!collapsed || state.filter) && !truncated)
       for (const c of state.childMap.get(id) || []) walk(c, depth + 1, [...ancestors, id]);
   };
-  // FR-108: pinned zone on top — pinned roots come first (stable order inside)
+  // FR-108 (FF-style): rows of the children of pinned tabs (under their synthetic
+  // parent) come first, then the regular roots. Pinned tabs themselves have no row.
   const roots = state.childMap.get(null) || [];
-  const isPinned = (id) => !!tabOf(id)?.pinned;
-  for (const r of [...roots.filter(isPinned), ...roots.filter((x) => !isPinned(x))]) walk(r, 0, []);
+  const isVirtual = (id) => state.pinnedVirtual.has(id);
+  for (const r of [...roots.filter(isVirtual), ...roots.filter((x) => !isVirtual(x))]) walk(r, 0, []);
   return out;
 }
 const tabOf = (id) => state.tabs.get(id);
@@ -190,29 +251,32 @@ function renderInner(t0) {
     const n = row.node;
     const t = tabOf(n.id);
     if (!t && n.kind === "tab") continue; // dead tab: the Diff will clean it up
+    if (n.kind === "tab" && state.rowsSkip?.has(n.id)) continue; // pinned: icon strip only
     if (state.filter && !matchesFilter(row) && !hasMatchingDescendant(row)) continue;
     const el = document.createElement("div");
-    el.className = "row" + (n.kind === "group" ? " group" : "")
+    el.className = "row" + (n.kind === "group" || n.kind === "pinned-virtual" ? " group" : "")
       + (t?.active ? " active" : "") + (t?.discarded ? " discarded" : "")
-      + (t?.pinned ? " pinned" : "")
       + (state.selection.has(n.id) ? " selected" : "");
     el.dataset.id = String(n.id);
-    el.draggable = true; // HTML5 DnD won't start without the attribute (A7)
+    // Deliberately NOT draggable: Chromium's native HTML5 drag is unreliable in
+    // embedded surfaces (side panel) and swallows the pointer stream. Row movement
+    // is the pointer engine below; rows stay valid DROP targets for external drags.
     el.setAttribute("role", "treeitem");
-    el.setAttribute("aria-expanded", String(!n.collapsed));
+    el.setAttribute("aria-expanded", String(!isCollapsed(n)));
     el.style.setProperty("--depth", row.depth);
     el.classList.add("l" + Math.min(row.depth, 6)); // FR-106: highlight by depth
 
     const twisty = document.createElement("span");
+    const collapsed = isCollapsed(n);
     twisty.className = "twisty" + ((state.childMap.get(n.id) || []).length ? "" : " blank");
-    twisty.textContent = n.collapsed ? "▶" : "▼";
-    twisty.title = n.collapsed ? "Expand" : "Collapse";
+    twisty.textContent = collapsed ? "▶" : "▼";
+    twisty.title = collapsed ? "Expand" : "Collapse";
     el.appendChild(twisty);
 
     const fav = document.createElement("img");
     fav.className = "favicon";
     if (n.kind === "group") { fav.removeAttribute("src"); fav.textContent = "📁"; fav.className = "favicon pinned-ind"; }
-    else if (t.pinned) { fav.removeAttribute("src"); fav.textContent = "📌"; fav.className = "favicon pinned-ind"; }
+    else if (n.kind === "pinned-virtual") { fav.removeAttribute("src"); fav.textContent = "📌"; fav.className = "favicon pinned-ind"; }
     else if (state.settings.showFavicons !== false && t.favIconUrl) fav.src = t.favIconUrl;
     else fav.removeAttribute("src");
     fav.draggable = false;
@@ -220,15 +284,17 @@ function renderInner(t0) {
 
     const label = document.createElement("span");
     label.className = "label";
-    label.textContent = n.kind === "group" ? (n.title || STR.groupDefaultTitle) : (t.title || t.url || "(new tab)");
-    label.title = `${t?.title || ""}\n${t?.url || ""}`.trim();
+    label.textContent = n.kind === "group" ? (n.title || STR.groupDefaultTitle)
+      : n.kind === "pinned-virtual" ? STR.pinnedChildren(tabOf(n.pinnedOwner)?.title || "")
+      : (t.title || t.url || "(new tab)");
+    label.title = n.kind === "pinned-virtual" ? STR.pinnedChildrenHint
+      : `${t?.title || ""}\n${t?.url || ""}`.trim();
     el.appendChild(label);
 
     const badges = document.createElement("span");
     badges.className = "badges";
     if (t?.audible && !t.muted) badges.appendChild(chip("🔊"));
     if (t?.muted) badges.appendChild(chip("🔇"));
-    if (t?.pinned) badges.appendChild(chip("📌"));
     if (t?.nativeGroupId && state.settings.linkNativeGroups !== false) { // FR-110/600: native group badge
       const g = state.groups.get(t.nativeGroupId);
       const dot = chip(g?.title || "▉");
@@ -247,8 +313,18 @@ function renderInner(t0) {
       more.onclick = (e) => { e.stopPropagation(); state.deeper.add(n.id); fullRender(); };
       badges.insertBefore(more, badges.firstChild);
     }
+    // FR-108 (FF-style): one click pins the tab natively — it leaves the tree and
+    // joins the icon strip above. Group/virtual rows are not tabs: no button.
+    if (n.kind === "tab") {
+      const pinBtn = document.createElement("span");
+      pinBtn.className = "pin";
+      pinBtn.textContent = "📌";
+      pinBtn.title = STR.pinTabHere;
+      badges.appendChild(pinBtn);
+    }
     const closeBtn = document.createElement("span");
     closeBtn.className = "close"; closeBtn.textContent = "×"; // the policy is in the tooltip (review: "what happens to children")
+    if (n.kind === "pinned-virtual") closeBtn.hidden = true; // a synthetic row closes nothing
     {
       const kidsN = countDescendantTabs(n.id); // review: what happens to children is visible BEFORE the click
       closeBtn.title = kidsN === 0 ? "Close"
@@ -259,18 +335,8 @@ function renderInner(t0) {
 
     frag.appendChild(el);
   }
-  // FR-108: visual separator for the pinned zone
-  {
-    const rowsArr = [...frag.children];
-    let lastPinned = -1;
-    for (let i = 0; i < rowsArr.length; i++)
-      if (rowsArr[i].classList.contains("pinned")) lastPinned = i;
-    if (lastPinned >= 0 && lastPinned < rowsArr.length - 1) {
-      const sep = document.createElement("div");
-      sep.className = "pinned-sep";
-      frag.insertBefore(sep, rowsArr[lastPinned + 1]);
-    }
-  }
+  // FR-108 (FF-style): pinned tabs live in their own icon strip above the tree
+  renderPinnedStrip();
   treeEl.appendChild(frag);
   updateEmptyState();
   // FR-212: auto-scroll to the active tab (if it scrolled out of view)
@@ -286,6 +352,90 @@ function renderInner(t0) {
 }
 const NATIVE_COLORS = { grey: "#5f6368", blue: "#1a73e8", red: "#d93025", yellow: "#f9ab00",
   green: "#188038", pink: "#c5228b", purple: "#7b1fa2", cyan: "#00777b", orange: "#e8710a" };
+
+// ---------- pinned strip (FR-108, Firefox-style) ----------
+// Pinned tabs are NOT rows: they are icons in a strip above the tree — the same
+// model as Firefox's pinned tabs. Click = activate, middle-click = close,
+// right-click = unpin. Dragging an icon onto a tree row reparents that tab.
+function renderPinnedStrip() {
+  let strip = document.getElementById("pinned-strip");
+  const pinned = [...state.tabs.values()].filter((t) => t.pinned)
+    .sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  if (!pinned.length) {
+    if (strip) strip.textContent = "";
+    if (strip) strip.hidden = true;
+    treeEl.classList.remove("has-pinned");
+    return;
+  }
+  if (!strip) {
+    strip = document.createElement("div");
+    strip.id = "pinned-strip";
+    strip.setAttribute("role", "listbox");
+    strip.setAttribute("aria-label", STR.pinnedStripLabel);
+    treeEl.parentElement.insertBefore(strip, treeEl);
+    strip.addEventListener("click", (e) => {
+      const cell = e.target.closest(".pcell"); if (!cell) return;
+      if (Date.now() < clickBlockUntil) return; // ended a drag — not a click
+      cmd({ m: "Activate", tabId: Number(cell.dataset.id), windowId: state.windowId }).catch(() => {});
+    });
+    strip.addEventListener("auxclick", (e) => {
+      const cell = e.target.closest(".pcell"); if (!cell || e.button !== 1) return;
+      e.preventDefault();
+      cmd({ m: "CloseTab", tabId: Number(cell.dataset.id) }).catch(() => {});
+    });
+    strip.addEventListener("contextmenu", (e) => {
+      const cell = e.target.closest(".pcell"); if (!cell) return;
+      e.preventDefault();
+      const id = Number(cell.dataset.id);
+      openPinnedContextMenu(id, e.clientX, e.clientY);
+    });
+  }
+  strip.hidden = false;
+  treeEl.classList.add("has-pinned");
+  strip.textContent = "";
+  const frag = document.createDocumentFragment();
+  for (const t of pinned) {
+    const cell = document.createElement("div");
+    cell.className = "pcell" + (t.active ? " active" : "");
+    cell.dataset.id = String(t.id);
+    cell.title = `${t.title || t.url || ""}\n${STR.pinnedStripHint}`;
+    const img = document.createElement("img");
+    img.className = "pfav";
+    if (t.favIconUrl) img.src = t.favIconUrl; else img.removeAttribute("src");
+    img.draggable = false;
+    cell.appendChild(img);
+    const bar = document.createElement("span");
+    bar.className = "pbars" + (t.muted ? " muted" : "");
+    if (!t.muted) { for (let k = 0; k < 5; k++) { const b = document.createElement("i"); b.style.height = (3 + ((k * 7 + (t.id || 0) * 3) % 8)) + "px"; bar.appendChild(b); } }
+    else bar.textContent = "🔇";
+    cell.appendChild(bar);
+    frag.appendChild(cell);
+  }
+  strip.appendChild(frag);
+}
+
+// Right-click on a strip icon: the minimal honest menu (a pinned tab has no tree
+// row, so everything it can do lives here).
+function openPinnedContextMenu(id, x, y) {
+  ctxEl.textContent = "";
+  const items = [
+    { label: STR.unpinTab, run: () => cmd({ m: "PinTab", tabId: id, pinned: false, windowId: state.windowId }) },
+    { label: STR.reloadTab, run: () => cmd({ m: "ReloadTabs", tabIds: [id] }).catch(() => {}) },
+    { label: STR.closeTab, danger: true, run: () => cmd({ m: "CloseTab", tabId: id }).catch(() => {}) },
+  ];
+  for (const it of items) {
+    const el = document.createElement("div");
+    el.className = "item" + (it.danger ? " danger" : "");
+    el.textContent = it.label;
+    el.onclick = () => { closeContextMenu(); it.run(); };
+    ctxEl.appendChild(el);
+  }
+  ctxEl.hidden = false;
+  const r = ctxEl.getBoundingClientRect();
+  ctxEl.style.left = Math.min(x, innerWidth - r.width - 4) + "px";
+  ctxEl.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
+}
+
 function chip(txt) { const s = document.createElement("span"); s.textContent = txt; return s; }
 function countTree(id) { return (state.childMap.get(id) || []).length; }
 function unread(n, t) { return n.lastAccessed && t?.status === "complete" && !t.active && n.lastAccessed < (t.lastAccessed || 0); }
@@ -296,7 +446,6 @@ function applySettings() {
   // FR-704: theme from settings; auto inherits the system one via prefers-color-scheme in CSS
   document.body.dataset.theme = s.theme || "auto";
   document.body.dataset.scheme = s.rowDensity || "full";
-  document.body.dataset.pinned = s.pinnedStyle === "icons" ? "icons" : "full"; // FR-108 "icon only"
   document.body.dataset.anim = s.anim === false ? "off" : "on";
   // UX-rev 2026-12: the "＋" label is honest — in treatOpenedTabsAsChildren mode a new tab
   // from the button lands in the selected branch; the user must know this before clicking
@@ -370,13 +519,24 @@ $("#notice-undo").onclick = () => { cmd({ m: "UndoClose", count: 1 }).catch(() =
 let clickTimer = null;
 treeEl.addEventListener("click", (e) => {
   const row = e.target.closest(".row"); if (!row) return;
+  if (Date.now() < clickBlockUntil) return; // the click that ends a drag is not a click
   const id = Number(row.dataset.id);
   if (e.target.classList.contains("twisty") && !e.target.classList.contains("blank")) {
     const n = state.nodeById.get(id);
+    if (n.kind === "pinned-virtual") { // synthetic: collapse state lives in the panel
+      if (state.pinnedCollapsed.has(n.pinnedOwner)) state.pinnedCollapsed.delete(n.pinnedOwner);
+      else state.pinnedCollapsed.add(n.pinnedOwner);
+      fullRender();
+      return;
+    }
     cmd({ m: "ToggleCollapse", tabId: id, collapsed: !n.collapsed }).catch(() => {});
     return;
   }
   if (e.target.classList.contains("close")) { closeFromList(id); return; }
+  if (e.target.classList.contains("pin")) { // FR-108: native pin — the tab joins the strip
+    cmd({ m: "PinTab", tabId: id, pinned: !tabOf(id)?.pinned, windowId: state.windowId }).catch(() => {});
+    return;
+  }
   if (e.shiftKey) { rangeSelect(id); return; }
   if (e.ctrlKey || e.metaKey) { toggleSelect(id); return; }
   if (clickTimer) { clearTimeout(clickTimer); clickTimer = null;
@@ -394,7 +554,10 @@ treeEl.addEventListener("auxclick", (e) => {
 treeEl.addEventListener("contextmenu", (e) => {
   const row = e.target.closest(".row");
   e.preventDefault();
-  openContextMenu(row ? Number(row.dataset.id) : null, e.clientX, e.clientY);
+  const id = row ? Number(row.dataset.id) : null;
+  // FR-108: a synthetic "Tabs from X" row is not a tab and has no commands
+  if (row && state.pinnedVirtual.has(id)) return;
+  openContextMenu(id, e.clientX, e.clientY);
 });
 
 async function closeFromList(id) {
@@ -458,8 +621,8 @@ function openContextMenu(id, x, y) {
     items.push({ label: STR.reloadTree, hint: STR.subtreeHint, run: () => cmd({ m: "ReloadTree", tabId: id }) });
     if (kids) items.push({ label: STR.sleepTree, hint: STR.subtreeHint, run: () => cmd({ m: "UnloadTree", tabId: id }) });
     else if (t?.discarded) items.push({ label: STR.wakeUpTree, hint: STR.subtreeHint, run: () => cmd({ m: "Activate", tabId: id, windowId: state.windowId }) });
-    items.push({ label: t?.pinned ? STR.unpinTree : STR.pinTree, hint: STR.subtreeHint,
-      run: () => cmd({ m: "PinTree", tabId: id, pinned: !t?.pinned }) });
+    items.push({ label: t?.pinned ? STR.unpinTab : STR.pinTab, hint: STR.pinTabHint,
+      run: () => cmd({ m: "PinTab", tabId: id, pinned: !t?.pinned, windowId: state.windowId }) });
     items.push({ label: STR.detach, run: () => cmd({ m: "DetachTab", tabId: id }) });
     items.push({ label: STR.tearOffGroup, run: () => cmd({ m: "TearOffGroup", tabId: id }) });
     items.push({ label: STR.duplicate, run: () => cmd({ m: "DuplicateTree", tabId: id }) });
@@ -640,7 +803,10 @@ async function newGroupWith(id) {
 async function ungroup(id) {
   const kids = state.childMap.get(id) || [];
   const node = state.nodeById.get(id);
-  for (const k of kids) await cmd({ m: "MoveTab", tabId: k, parentId: node.parentId ?? null, windowId: state.windowId });
+  const real = node.parentId != null && state.pinnedVirtual.has(node.parentId) ? null : (node.parentId ?? null);
+  // FR-108: children of a pinned tab liberate to the root level (their real parent
+  // is the pinned icon — "after an icon" has no meaning in the row list)
+  for (const k of kids) await cmd({ m: "MoveTab", tabId: k, parentId: real, windowId: state.windowId });
   await cmd({ m: "CloseTab", tabId: id }).catch(() => {}); // the group node is cleaned up on the SW side
 }
 function dedupeDialog() {
@@ -662,9 +828,164 @@ function openDedupeMenu(groups) {
   ctxEl.hidden = false;
 }
 
-// ---------- DnD (HTML5; FR-301: moving in the tree, runner-up) ----------
-// FR-104: DnD inside the panel (solo/whole tree via multiselect FR-107), child/sibling/reorder + G-07b link
+// ---------- DnD (FR-104) ----------
+// Two engines over one drop logic:
+//  * pointer-based (mouse/touch) — the primary path. Independent of the HTML5 drag
+//    machinery, which is unreliable in embedded surfaces (side panel) and cannot be
+//    driven by automation at all;
+//  * HTML5 drag events — kept for EXTERNAL gestures (dragging a link from a page,
+//    G-07b) and as the fallback when a drag arrives from outside the panel.
+// Both call dropZoneAt()/applyDrop(), so behaviour can never diverge between them.
 let dragIds = null;
+let html5Guard = 0;      // while set, HTML5 dragstart from our own rows is swallowed
+let clickBlockUntil = 0; // a finished drag must not turn into "activate tab"
+function suppressClick(ms = 400) { clickBlockUntil = Date.now() + ms; }
+
+function rowFromPoint(x, y) {
+  if (!document.elementFromPoint) return null; // jsdom: the test defines its own mapping
+  const el = document.elementFromPoint(x, y);
+  const row = el && el.closest ? el.closest(".row") : null;
+  return row && treeEl.contains(row) ? row : null;
+}
+/** Where does a drop on `row` at clientY land? (same rule for both engines) */
+function dropZoneAt(row, clientY) {
+  const id = Number(row.dataset.id);
+  const node = state.nodeById.get(id);
+  if (!node) return null;
+  const r = row.getBoundingClientRect();
+  const rel = (clientY - r.top) / r.height;
+  const hasKids = (state.childMap.get(id) || []).length > 0;
+  if (node.kind === "group" || node.kind === "pinned-virtual" || (rel > 0.25 && rel < 0.75) || (hasKids && node.collapsed)) return "into";
+  return rel <= 0.25 ? "before" : "after";
+}
+function markZone(row, mode) {
+  clearDropMarks();
+  if (!row || !mode) return;
+  row.classList.add(mode === "into" ? "drop-into" : mode === "before" ? "drop-line-before" : "drop-line-after");
+  row.dataset.dropmode = mode;
+}
+/** Dropping below the last row = to the root level, at the end (TST's tail drop).
+ * Returns the row to drop onto with mode "after", or null when the point is on a row. */
+function tailTarget(clientY) {
+  const r = treeEl.getBoundingClientRect();
+  if (clientY < r.top || clientY > r.bottom) return null;
+  const rows = treeEl.querySelectorAll(".row");
+  const last = rows[rows.length - 1];
+  if (last) {
+    const lr = last.getBoundingClientRect();
+    if (clientY <= lr.bottom) return null; // on/above the last row — a normal row drop
+  }
+  const roots = state.childMap.get(null) || [];
+  return roots.length ? { id: roots[roots.length - 1], mode: "after" } : null;
+}
+function markTail(on) {
+  treeEl.classList.toggle("drop-tail", !!on);
+}
+/** The single place where a drop mutates the tree. FR-104/107/108/110. */
+async function applyDrop(ids, targetId, mode) {
+  const tnode = state.nodeById.get(targetId);
+  if (!tnode) return;
+  if (tnode.kind === "pinned-virtual") { // a pinned tab's children have no real parent to join
+    showNotice(STR.pinnedRowNoDrop, false);
+    return;
+  }
+  try {
+    for (const id of ids) {
+      if (mode === "into") {
+        // FR-108 (FF model): dropping ONTO a pinned tab used to pin the dragged
+        // tab — that target row no longer exists (pinned tabs are strip icons).
+        if (state.settings.linkNativeGroups !== false) { // FR-110: drop onto a native group's tab → join it
+          const gid = tabOf(targetId)?.nativeGroupId;
+          if (gid && !(await cmd({ m: "SetNativeGroup", tabId: id, groupId: gid }).catch(() => null))) throw new Error("native group join failed");
+        }
+        await cmd({ m: "MoveTab", tabId: id, parentId: targetId, refTabId: null, windowId: state.windowId });
+      } else {
+        const sibParent = state.pinnedVirtual.has(tnode.parentId) ? null : (tnode.parentId ?? null); // FR-108: sibling of a pinned-tab child = root level
+        await cmd({ m: "MoveTab", tabId: id, parentId: sibParent, refTabId: targetId, before: mode === "before", windowId: state.windowId });
+      }
+    }
+  } catch (err) { console.warn(err); showNotice("Move failed", false); }
+}
+
+// ----- pointer engine -----
+let ptrDrag = null;
+treeEl.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.pointerType === "pen") return;
+  const row = e.target.closest(".row");
+  if (!row) return;
+  ptrDrag = { ids: null, row, pid: e.pointerId, x: e.clientX, y: e.clientY,
+              lastTarget: null, lastMode: null, armed: e.pointerType !== "touch" };
+  if (!ptrDrag.armed) { // touch: a short hold distinguishes "move the list" from "move the tab"
+    setTimeout(() => { if (ptrDrag && ptrDrag.row === row) ptrDrag.armed = true; }, 250);
+  }
+});
+// FR-108: a pinned strip icon can also be dragged onto a tree row (re-parent).
+document.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.pointerType === "pen" || ptrDrag) return;
+  const cell = e.target.closest("#pinned-strip .pcell");
+  if (!cell) return;
+  ptrDrag = { ids: null, row: cell, pid: e.pointerId, x: e.clientX, y: e.clientY,
+              lastTarget: null, lastMode: null, armed: true };
+}, true);
+document.addEventListener("pointermove", (e) => {
+  if (!ptrDrag || e.pointerId !== ptrDrag.pid) return;
+  const dx = e.clientX - ptrDrag.x, dy = e.clientY - ptrDrag.y;
+  if (!ptrDrag.ids) {
+    if (!ptrDrag.armed || Math.abs(dx) + Math.abs(dy) < 6) return;
+    const id = Number(ptrDrag.row.dataset.id);
+    ptrDrag.ids = ptrDrag.row.classList.contains("pcell") ? [id] // strip icon: always solo
+      : state.selection.has(id) ? [...state.selection] : [id];
+    html5Guard = Date.now() + 1000; // our own draggable=true rows would also fire dragstart
+    ptrDrag.row.classList.add("dragging");
+    document.body.classList.add("pointer-drag");
+    indicator(`${ptrDrag.ids.length} tab${ptrDrag.ids.length > 1 ? "s" : ""}`, e.clientX, e.clientY);
+  }
+  e.preventDefault();
+  const row = rowFromPoint(e.clientX, e.clientY);
+  const targetId = row ? Number(row.dataset.id) : null;
+  const tail = row || (targetId != null && ptrDrag.ids.includes(targetId)) ? null : tailTarget(e.clientY);
+  markZone(row, row && targetId != null && !ptrDrag.ids.includes(targetId) ? dropZoneAt(row, e.clientY) : null);
+  markTail(tail != null); // AFTER markZone: it clears all drop marks, including the tail
+  if (tail) { ptrDrag.lastTarget = tail.id; ptrDrag.lastMode = tail.mode; }
+  else { ptrDrag.lastTarget = row && targetId != null ? targetId : null; ptrDrag.lastMode = row ? dropZoneAt(row, e.clientY) : null; }
+  if (tail) indicator("to root level", e.clientX, e.clientY);
+  else if (ptrDrag.lastMode) indicator(ptrDrag.lastMode === "into" ? "child of" : `move ${ptrDrag.lastMode}`, e.clientX, e.clientY);
+  autoScroll(e.clientY);
+}, { passive: false });
+function endPtrDrag(commit) {
+  const d = ptrDrag;
+  ptrDrag = null;
+  document.body.classList.remove("pointer-drag");
+  clearDrag();
+  if (d && commit && d.ids && d.lastTarget != null && d.lastMode) {
+    suppressClick();
+    applyDrop(d.ids, d.lastTarget, d.lastMode);
+  }
+}
+document.addEventListener("pointerup", (e) => { if (ptrDrag && e.pointerId === ptrDrag.pid) endPtrDrag(true); });
+document.addEventListener("pointercancel", () => { if (ptrDrag) endPtrDrag(false); });
+
+// ----- keyboard moves (FR-104; works wherever the mouse does not) -----
+async function moveRelative(id, delta) {
+  const vis = visibleRows().map((r) => r.id);
+  const i = vis.indexOf(id);
+  const targetId = vis[i + delta];
+  if (i < 0 || targetId == null) return;
+  // FR-108: a child under the virtual row re-orders among the root level when no
+  // real parent exists (the virtual parent is a view fiction)
+  const rp = state.nodeById.get(id).parentId;
+  const parentForCmd = state.pinnedVirtual.has(rp) ? null : (rp ?? null);
+  await cmd({ m: "MoveTab", tabId: id, parentId: parentForCmd,
+    refTabId: targetId, before: delta < 0, windowId: state.windowId }).catch(() => {});
+}
+/** FR-104: lift a tab out of its parent (it lands right after the old parent). */
+async function moveOutOfSubtree(id) {
+  const n = state.nodeById.get(id);
+  const p = n?.parentId ?? null;
+  if (p == null || state.pinnedVirtual.has(p)) return; // FR-108: a pinned tab's own parent is an icon — nothing to lift onto
+  await cmd({ m: "MoveTab", tabId: id, parentId: state.nodeById.get(p)?.parentId ?? null,
+    refTabId: p, before: false, windowId: state.windowId }).catch(() => {});
+}
 // FR-211/G-03: the "panel lives, background thinks" skeleton while the SW hasn't answered
 function showSkeleton() {
   if (state.tree) return;
@@ -681,7 +1002,8 @@ showSkeleton();
 setTimeout(() => { if (!state.tree) showNotice("Background is starting…", false); }, 1500);
 
 treeEl.addEventListener("dragstart", (e) => {
-  const row = e.target.closest(".row"); if (!row) { e.preventDefault(); return; }
+  const row = e.target.closest(".row");
+  if (!row || Date.now() < html5Guard) { e.preventDefault(); return; } // pointer engine owns this gesture
   const id = Number(row.dataset.id);
   dragIds = state.selection.has(id) ? [...state.selection] : [id];
   e.dataTransfer.setData("text/x-treetab", JSON.stringify(dragIds));
@@ -695,26 +1017,16 @@ treeEl.addEventListener("dragover", (e) => {
   if (!dragIds) { // G-07b: external drag (a link from the page) — allow drop as a new child
     if (row && e.dataTransfer && Array.from(e.dataTransfer.types).some((t) => t === "text/uri-list" || t === "text/plain")) {
       e.preventDefault();
-      clearDropMarks();
-      row.dataset.dropmode = "into";
-      row.classList.add("drop-into");
+      markZone(row, "into");
       indicator("open link", e.clientX, e.clientY);
     }
     return;
   }
   e.preventDefault();
-  clearDropMarks();
-  if (!row) return;
+  if (!row) { clearDropMarks(); return; }
   const id = Number(row.dataset.id);
-  if (dragIds.includes(id)) return;
-  const r = row.getBoundingClientRect();
-  const rel = (e.clientY - r.top) / r.height;
-  const node = state.nodeById.get(id);
-  const hasKids = (state.childMap.get(id) || []).length > 0;
-  if (node.kind === "group" || (rel > 0.25 && rel < 0.75) || (hasKids && node.collapsed)) {
-    row.classList.add("drop-into"); row.dataset.dropmode = "into";
-  } else if (rel <= 0.25) { row.classList.add("drop-line-before"); row.dataset.dropmode = "before"; }
-  else { row.classList.add("drop-line-after"); row.dataset.dropmode = "after"; }
+  if (dragIds.includes(id)) { clearDropMarks(); return; }
+  markZone(row, dropZoneAt(row, e.clientY));
   autoScroll(e.clientY);
   indicator("move", e.clientX, e.clientY);
 });
@@ -734,26 +1046,9 @@ treeEl.addEventListener("drop", async (e) => {
   const targetId = row ? Number(row.dataset.id) : null;
   const ids = dragIds;   // IMPORTANT: read before clearDrag() — it nulls dragIds
   clearDrag();
+  // no suppressClick(): after a real HTML5 drag the browser fires no click
   if (!mode || targetId == null) return;
-  const tnode = state.nodeById.get(targetId);
-  try {
-    for (const id of ids) {
-      if (mode === "into") {
-        if (tabOf(targetId)?.pinned && state.settings.dropToPin !== false) { // FR-108 drop-to-pin
-          await cmd({ m: "PinTree", tabId: id, pinned: true });
-          continue;
-        }
-        if (state.settings.linkNativeGroups !== false) { // FR-110: drop onto a native group's tab → join it
-          const gid = tabOf(targetId)?.nativeGroupId;
-          if (gid && !(await cmd({ m: "SetNativeGroup", tabId: id, groupId: gid }).catch(() => null))) throw new Error("native group join failed");
-        }
-        await cmd({ m: "MoveTab", tabId: id, parentId: targetId, refTabId: null, windowId: state.windowId });
-      } else {
-        const parentId = tnode.parentId ?? null;
-        await cmd({ m: "MoveTab", tabId: id, parentId, refTabId: targetId, before: mode === "before", windowId: state.windowId });
-      }
-    }
-  } catch (err) { console.warn(err); }
+  await applyDrop(ids, targetId, mode);
 });
 
 let indEl = $("#dnd-indicator");
@@ -764,6 +1059,7 @@ function clearDrag() { indEl.hidden = true; dragIds = null; clearDropMarks();
 function clearDropMarks() {
   for (const el of treeEl.querySelectorAll(".drop-into,.drop-line-before,.drop-line-after"))
     el.classList.remove("drop-into", "drop-line-before", "drop-line-after");
+  treeEl.classList.remove("drop-tail");
 }
 
 // edge autoscroll (FR-108, simplified: edge-hover)
@@ -871,7 +1167,10 @@ document.addEventListener("keydown", (e) => {
   const rows = visibleRows().filter((r) => { const rr = treeEl.querySelector(`.row[data-id="${r.id}"]`); return rr && !rr.classList.contains("hidden-filter"); });
   const curId = rows.length ? Number(treeEl.querySelector(".row.active")?.dataset.id ?? rows[0].id) : null;
   const idx = rows.findIndex((r) => r.id === curId);
-  switch (e.key) {
+  // With Shift held the browser sends the UPPERCASE key ("P", "O") — normalize,
+  // otherwise every Alt+Shift+… binding only works when the key arrives lowercase.
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  switch (k) {
     case "ArrowDown": e.preventDefault(); if (rows[Math.min(idx + 1, rows.length - 1)]) cmd({ m: "Activate", tabId: rows[Math.min(idx + 1, rows.length - 1)].id, windowId: state.windowId }); break;
     case "ArrowUp": e.preventDefault(); if (rows[Math.max(idx - 1, 0)]) cmd({ m: "Activate", tabId: rows[Math.max(idx - 1, 0)].id, windowId: state.windowId }); break;
     case "ArrowRight": if (curId != null) { const n = state.nodeById.get(curId); if (n?.collapsed) cmd({ m: "ToggleCollapse", tabId: curId, collapsed: false }); } break;
@@ -889,6 +1188,20 @@ document.addEventListener("keydown", (e) => {
     } break;
     case "t": if ((e.ctrlKey || e.metaKey) && !e.shiftKey && curId != null) { // FR-301: new child
       e.preventDefault(); cmd({ m: "NewTab", parentId: curId, windowId: state.windowId });
+    } break;
+    // FR-104: keyboard moves — Alt+I/O reorder within the level, Alt+O lifts out of the parent
+    case "i": if (e.altKey && !e.ctrlKey && !e.metaKey && curId != null) { e.preventDefault(); moveRelative(curId, -1); } break;
+    case "o": if (e.altKey && !e.ctrlKey && !e.metaKey && curId != null) {
+      e.preventDefault();
+      if (e.shiftKey) moveOutOfSubtree(curId); else moveRelative(curId, 1);
+    } break;
+    // FR-108: keyboard pin of the current row. Alt+Shift+P (not Alt+P: a bare Alt
+    // is eaten by window managers / opens menus before the page ever sees it).
+    // Pins ONE tab natively (Firefox model) — it moves to the strip, children go
+    // under their synthetic parent.
+    case "p": if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && curId != null) {
+      e.preventDefault();
+      cmd({ m: "PinTab", tabId: curId, pinned: !tabOf(curId)?.pinned, windowId: state.windowId });
     } break;
     case "e": if ((e.ctrlKey || e.metaKey) && curId != null) { // rename via group rename or title copy
       e.preventDefault();

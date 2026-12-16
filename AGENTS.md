@@ -69,6 +69,9 @@ hard gates, not suggestions: a change that breaks one is not done.
 
 ## 6. Style of work
 
+- The agent NEVER commits: all work stays as uncommitted local changes;
+  the user reviews and commits himself. (Building, running tests, and
+  editing files are fine; `git commit`/`push` are not.)
 - Root causes, not patches: a flaky test gets its race found (see the
   options-page readiness fingerprint), not a longer timeout or a retry mask.
 - A feature flag is only for real product variants; making a behavior

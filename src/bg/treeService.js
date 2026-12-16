@@ -411,7 +411,7 @@ export class TreeService {
       case "CloseBelow": return this.cmdCloseBelow(msg.tabId);
       case "CloseOthers": return this.cmdCloseOthers(msg.tabId, msg.confirmed === true);
       case "UnloadTree": return this.cmdUnloadTree(msg.tabId);
-      case "PinTree": return this.cmdPinTree(msg.tabId, msg.pinned);
+      case "PinTab": return this.cmdPinTab(msg.tabId, msg.pinned);
       case "CopyLinks": return this.cmdCopyLinks(msg.tabId ?? null);
       case "ReopenClosed": return this.cmdReopenClosed(msg.count ?? 1);
       case "OpenFolderAsTree": return this.cmdOpenFolderAsTree(msg.bookmarkId, msg.windowId);
@@ -643,9 +643,11 @@ export class TreeService {
   }
 
   async cmdMoveTab({ tabId, parentId, refTabId, before, windowId }) {
-    // 1) the tree — source of truth
-    if (parentId != null || (refTabId == null && parentId === null)) {
-      const targetParent = parentId === undefined ? null : parentId;
+    // 1) the tree — source of truth. parentId is sent by every caller (panel/selfcheck);
+    // an explicit null means "to the root level" even together with refTabId —
+    // that is how "drag a child onto a root row's edge / move out of the parent" arrives.
+    if (parentId !== undefined) {
+      const targetParent = parentId === null ? null : parentId;
       if (targetParent !== null && !this.store.reparent(tabId, targetParent)) throw new Error("reparent rejected");
       if (targetParent === null) this.store.reparent(tabId, null);
     }
@@ -808,6 +810,14 @@ export class TreeService {
     await this.api.tabs.remove(kids);
     this._emitAll();
     return { moved: urls.length };
+  }
+  async cmdPinTab(tabId, pinned) {
+    // FR-108 (FF-style): pin/unpin ONE tab natively. The tab leaves/joins the
+    // panel's pinned strip; its children regroup under a synthetic parent there.
+    try { await this.api.tabs.update(tabId, { pinned: pinned !== false }); } catch { /* closed */ }
+    this.live.onUpdated(tabId, { pinned: pinned !== false });
+    this._emit(this.store.get(tabId)?.windowId);
+    return true;
   }
   async cmdPinTree(tabId, pinned) {
     const ids = this._treeTabIds(tabId);

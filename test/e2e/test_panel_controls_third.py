@@ -280,7 +280,8 @@ def test_options_new_controls_persist_and_reset(h):
     h.open_extension_tab("options/options.html", "TreeTab settings")
     d = h.driver
     wait_options_ready(d)
-    for key in ("autoScrollToActive", "dropToPin", "shiftDeleteClosesTree"):
+    # FR-108 (FF model): dropToPin is gone — pin lives on the row/strip, not in settings
+    for key in ("autoScrollToActive", "shiftDeleteClosesTree"):
         cb = d.find_element(By.CSS_SELECTOR, f"[data-key='{key}']")
         assert cb.is_selected() is True, f"{key}: default should be on"
         cb.click()
