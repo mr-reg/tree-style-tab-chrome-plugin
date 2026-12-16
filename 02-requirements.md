@@ -127,6 +127,7 @@ FR-000 acceptance:
 | FR-702 | All settings in `chrome.storage.sync` where they fit (limits!), otherwise `local`; real-time synchronization between windows | S |
 | FR-703 | Behaviour presets (TST "Consistent" / "Native tab bar solo-op"), "unlock expert options" | C |
 | FR-704 | Localization: **`en` only** (S-2). Strings in one `strings.ts` module, no `_locales/ru`; an i18n mechanism is not mandatory | M |
+| FR-705 | Versioning: one version in `dist-src/manifest.json`; `CHANGELOG.md` ships in the package; options About section shows the version and opens the changelog; a release is a git tag `v<version>` synced with the manifest (unit gate) | S |
 
 ## 8. Not reproducible (deliberately out of scope, see 04)
 

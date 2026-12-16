@@ -154,3 +154,21 @@ function flash(text) {
   statusTimer = setTimeout(() => (status.textContent = ""), 3000);
 }
 load();
+
+// FR-705: About section — version from the manifest, changelog ships in the package
+{
+  const ver = document.getElementById("version");
+  const link = document.getElementById("changelog-link");
+  if (ver && chrome.runtime?.getManifest) ver.textContent = "v" + chrome.runtime.getManifest().version;
+  link?.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const box = document.getElementById("changelog-box");
+    if (!box.hidden) { box.hidden = true; return; }
+    if (!box.textContent) {
+      try { box.textContent = await (await fetch(chrome.runtime.getURL("CHANGELOG.md"))).text(); }
+      catch { box.textContent = "Changelog unavailable."; }
+    }
+    box.hidden = false;
+    box.scrollIntoView({ block: "nearest" });
+  });
+}

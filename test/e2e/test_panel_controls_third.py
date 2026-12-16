@@ -348,3 +348,23 @@ def test_tab_close_key_deletes_row(h):
     to_panel(h)
     WebDriverWait(d, LONG).until(lambda dd: not any(
         "bravo" in x.lower() for x in labels_js(dd)), "row bravo remained after Delete")
+
+
+def test_options_about_version_and_changelog(h):
+    """FR-705: About shows the manifest version; the changelog loads from the package."""
+    h.open_extension_tab("options/options.html", "TreeTab settings")
+    d = h.driver
+    wait_options_ready(d)
+    ver = d.find_element(By.ID, "version")
+    WebDriverWait(d, 10).until(lambda dd: dd.find_element(By.ID, "version").text.startswith("v"),
+                               "version still placeholder")
+    assert ver.text[1:].count(".") == 2, "version should be vX.Y.Z, got " + ver.text
+    box = d.find_element(By.ID, "changelog-box")
+    assert box.get_attribute("hidden") is not None or not box.is_displayed(), "changelog should start hidden"
+    d.find_element(By.ID, "changelog-link").click()
+    WebDriverWait(d, 10).until(lambda dd: "Changelog" in dd.find_element(By.ID, "changelog-box").text,
+                               "the changelog text did not load")
+    assert ("[" + ver.text[1:] + "]") in d.find_element(By.ID, "changelog-box").text, \
+        "the shipped changelog must document the shipped version"
+    d.find_element(By.ID, "changelog-link").click()  # toggle back
+    assert not d.find_element(By.ID, "changelog-box").is_displayed(), "toggle-close failed"

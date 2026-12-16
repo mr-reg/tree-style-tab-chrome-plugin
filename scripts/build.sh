@@ -7,6 +7,8 @@ rm -rf "$out"
 mkdir -p "$out"
 cp -r "$root/src/." "$out/"
 cp "$root/dist-src/manifest.json" "$out/manifest.json"
+# FR-705: the changelog ships with the extension so the About section can show it
+[ -f "$root/CHANGELOG.md" ] && cp "$root/CHANGELOG.md" "$out/CHANGELOG.md"
 # sanity: the whole SW ESM graph must import under a mock environment (catches syntax bugs)
 OUT="$out" node --input-type=module - <<'EOF'
 const noop = () => {};
