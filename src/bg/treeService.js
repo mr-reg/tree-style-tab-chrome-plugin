@@ -408,7 +408,7 @@ export class TreeService {
       case "GetUndoCount": return this.undoStack.length;
       case "Deduplicate": return this.cmdDeduplicate(msg.windowId);
       case "ReloadTree": return this.cmdReloadTree(msg.tabId);
-      case "CloseBelow": return this.cmdCloseBelow(msg.tabId);
+      case "CloseBelow": return this.cmdCloseBelow(msg.tabId, msg.ids, msg.confirmed);
       case "CloseOthers": return this.cmdCloseOthers(msg.tabId, msg.confirmed === true);
       case "UnloadTree": return this.cmdUnloadTree(msg.tabId);
       case "PinTab": return this.cmdPinTab(msg.tabId, msg.pinned);
@@ -766,19 +766,38 @@ export class TreeService {
     this._emitWindow(node.windowId);
     return { closed: ids.length };
   }
-  /** FR-116: close all tabs in the window "below" the given one (by native index). */
-  async cmdCloseBelow(tabId) {
+  /**
+   * FR-116 (v2, user decision 2026-12-16): "close tabs below" is a VISUAL cut line —
+   * the panel sends the concrete ids it shows from the anchor row down (the anchor
+   * included), and they close as given: children, foreign roots, other windows'
+   * tabs that the panel lists here. Structure is NOT re-derived here; only safety
+   * filters run: the id must be alive, unpinned, and never the extension's own tab.
+   * Without `ids` (keyboard/legacy callers) fall back to native index below the anchor.
+   */
+  async cmdCloseBelow(tabId, ids, confirmed = false) {
     const node = this.store.get(tabId); if (!node) return null;
-    const anchor = this.live.get(tabId);
-    if (!anchor) return null;
-    const win = this.live.listForWindow(node.windowId).filter((t) => t.index > anchor.index);
+    let win;
+    if (Array.isArray(ids)) {
+      // dedup defensively: chrome.tabs.remove throws on a repeated id and then the
+      // whole command dies silently (the chain-tree walk bug of 2026-12-16)
+      win = [...new Set(ids)].filter((id) => {
+        const t = this.live.get(id);
+        return t && !t.pinned && !this._isSelfTab(t);
+      });
+    } else {
+      const anchor = this.live.get(tabId);
+      if (!anchor) return null; // group rows have no live tab: nothing to anchor by index
+      win = this.live.listForWindow(node.windowId)
+        .filter((t) => t.index > anchor.index && !t.pinned && !this._isSelfTab(t));
+    }
     const thr = this.settings.closeConfirmThreshold ?? 15;
-    if (thr > 0 && win.length >= thr) return { needConfirm: true, impact: win.length };
-    const ids = win.map((t) => t.id);
+    if (!confirmed && thr > 0 && win.length >= thr) return { needConfirm: true, impact: win.length };
+    ids = win.map((t) => t.id ?? t);
     if (!ids.length) return { closed: 0 };
     this._recordDead(ids);
-    this._pushUndo("Close below", ids.map((id) => { const n = this.store.get(id);
-      return { parentId: n?.parentId ?? null, tabId: id, windowId: node.windowId, ordinal: n?.ordinal ?? 0 }; }));
+    this._pushUndo("Close below", ids.map((id) => { const n = this.store.get(id); const t = this.live.get(id);
+      return { parentId: n?.parentId ?? null, tabId: id, windowId: t?.windowId ?? n?.windowId ?? node.windowId,
+        ordinal: n?.ordinal ?? 0 }; }));
     await this.api.tabs.remove(ids);
     for (const id of ids) if (this.store.has(id)) this.store.remove(id, "liberate");
     this._emitWindow(node.windowId);

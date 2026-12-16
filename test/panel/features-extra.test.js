@@ -103,7 +103,10 @@ test("FR-505: Copy links copies the subtree and draws the QR modal", async () =>
     await tick(40);
     await menuClick(h, /Copy links/i);
     await until(() => !!h.doc.querySelector("textarea#qr-text"), 1500, "QR modal");
-    assert.match(notice(h), /copied/i, "notice: " + notice(h));
+    // FR-802: a routine action must NOT raise the notice (that surface is for errors only);
+    // the copy is verified through the clipboard itself.
+    assert.equal(h.$("#notice").hidden, true, "no banner for a routine copy; notice=" + notice(h));
+    assert.match(h.clip._v, /^https?:\/\//, "the links reached the clipboard");
     assert.match(h.doc.querySelector("textarea#qr-text").value, /^https?:\/\/\S+$/m, "the text holds the links");
     assert.ok(h.doc.querySelector("#qr-cell table tr td"), "the QR is rendered");
   } finally { h.cleanup(); }
@@ -118,8 +121,9 @@ test("FR-505: qrEnabled=false copies only, with no modal", async () => {
     ctx(h, 10);
     await tick(40);
     await menuClick(h, /Copy links/i);
-    await until(() => /copied/i.test(notice(h)), 1500, "copied notice");
+    await until(() => /https?:\/\//.test(h.clip._v), 1500, "links in the clipboard");
     await tick(100);
+    assert.equal(h.$("#notice").hidden, true, "FR-802: no banner for a routine copy");
     assert.equal(h.doc.querySelector("textarea#qr-text"), null, "no modal");
     assert.equal(qrCalled, false, "qrcode() must not be called when qrEnabled=false");
   } finally { h.cleanup(); }

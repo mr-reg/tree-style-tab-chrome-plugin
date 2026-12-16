@@ -137,12 +137,60 @@ test("tear off group to popup (FR-120)", async () => {
   assert.equal(api.__tabs.size, 4);
 });
 
-test("close below (FR-116)", async () => {
+test("close below (FR-116): legacy native-index fallback still works", async () => {
   const { s } = await svc();
   const ids = [];
   for (let i = 0; i < 4; i++) ids.push((await s.cmdNewTab({ parentId: null, windowId: 1, url: `https://x${i}/` })).id);
-  const res = await s.cmdCloseBelow(ids[1], true);
+  const res = await s.cmdCloseBelow(ids[1]);
   assert.equal(res.closed, 2);
+});
+
+test("close below (FR-116, user 2026-12-16): closes the PANEL-GIVEN ids, i.e. tree order, not strip order", async () => {
+  const { api, s } = await svc();
+  const ids = [];
+  for (let i = 0; i < 4; i++) ids.push((await s.cmdNewTab({ parentId: null, windowId: 1, url: `https://x${i}/` })).id);
+  // tree was reordered (drag): the visible order is x0, x2, x1, x3 while the native
+  // strip still reads x0,x1,x2,x3. The panel resolves "below x2" = [x1, x3] and sends it.
+  const res = await s.cmdCloseBelow(ids[2], [ids[1], ids[3]]);
+  assert.equal(res.closed, 2);
+  assert.ok(!api.__tabs.has(ids[1]) && !api.__tabs.has(ids[3]), "listed tabs closed");
+  assert.ok(api.__tabs.has(ids[0]), "the row ABOVE the anchor survives even if its native index is below");
+  assert.ok(api.__tabs.has(ids[2]), "the anchor survives");
+});
+
+test("close below: pinned, foreign-window and dead ids in the list are never closed", async () => {
+  const { api, s } = await svc();
+  const a = (await s.cmdNewTab({ parentId: null, windowId: 1, url: "https://a/" })).id;
+  const b = (await s.cmdNewTab({ parentId: null, windowId: 1, url: "https://b/" })).id;
+  const p = (await s.cmdNewTab({ parentId: null, windowId: 1, url: "https://p/" })).id;
+  await s.cmdPinTab(p, true);
+  const w2 = (await s.cmdNewTab({ parentId: null, windowId: 2, url: "https://w2/" })).id;
+  const res = await s.cmdCloseBelow(a, [b, p, w2, 999999]);
+  assert.equal(res.closed, 1, "only the live unpinned same-window tab");
+  assert.ok(!api.__tabs.has(b));
+  assert.ok(api.__tabs.has(p) && api.__tabs.has(w2));
+});
+
+test("close below: threshold asks first, confirmed closes (same contract as Close others)", async () => {
+  const { api, s } = await svc();
+  const ids = [];
+  for (let i = 0; i < 3; i++) ids.push((await s.cmdNewTab({ parentId: null, windowId: 1, url: `https://t${i}/` })).id);
+  s.settings.closeConfirmThreshold = 2;
+  const r = await s.cmdCloseBelow(ids[0], [ids[1], ids[2]]);
+  assert.deepEqual(r, { needConfirm: true, impact: 2 });
+  const r2 = await s.cmdCloseBelow(ids[0], [ids[1], ids[2]], true);
+  assert.equal(r2.closed, 2);
+  assert.ok(api.__tabs.has(ids[0]) && !api.__tabs.has(ids[1]));
+});
+
+test("close below: undo restores the closed set (FR-115)", async () => {
+  const { api, s } = await svc();
+  const ids = [];
+  for (let i = 0; i < 3; i++) ids.push((await s.cmdNewTab({ parentId: null, windowId: 1, url: `https://u${i}/` })).id);
+  await s.cmdCloseBelow(ids[0], [ids[1], ids[2]]);
+  assert.ok(!api.__tabs.has(ids[1]) && !api.__tabs.has(ids[2]));
+  const back = await s.cmdUndoClose();
+  assert.ok(Array.isArray(back) && back.length === 2, "two tabs come back");
 });
 
 test("empty group auto-closes (FR-109)", async () => {

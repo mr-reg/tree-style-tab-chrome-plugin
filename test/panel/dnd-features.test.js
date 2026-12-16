@@ -215,7 +215,7 @@ test("FR-104: keyboard move — Alt+O moves the row down one, Alt+Shift+O lifts 
 test("FR-108: the pin button pins ONE tab natively — it leaves the tree for the icon strip", async () => {
   const h = await panel();
   try {
-    await h.clickPart(12, ".pin");
+    await h.svc.cmdPinTab(12, true); // the row pin button is gone (menu/keyboard only)
     await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "tab 12 pinned");
     const strip = await until(() => h.doc.getElementById("pinned-strip"), 1500, "pinned strip");
     assert.ok(strip.querySelector('.pcell[data-id="12"]'), "icon for the pinned tab");
@@ -235,7 +235,7 @@ test("FR-108: children of a pinned tab regroup under a synthetic 'Tabs from' row
   try {
     // 13 becomes a child of 12 in the real store, then 12 gets pinned
     await h.svc.cmdMoveTab({ tabId: 13, parentId: 12, windowId: 1 });
-    await h.clickPart(12, ".pin");
+    await h.svc.cmdPinTab(12, true); // the row pin button is gone (menu/keyboard only)
     await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "12 pinned");
     const vid = -1000000 - 12;
     const vrow = await until(() => h.rowOf(vid), 1500, "synthetic row");
@@ -294,7 +294,7 @@ test("FR-108: a child under 'Tabs from X' moves by keyboard among the ROOT level
   const h = await panel();
   try {
     await h.svc.cmdMoveTab({ tabId: 13, parentId: 12, windowId: 1 });
-    await h.clickPart(12, ".pin");
+    await h.svc.cmdPinTab(12, true); // the row pin button is gone (menu/keyboard only)
     await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "12 pinned");
     const vid = -1000000 - 12;
     await until(() => h.rowOf(vid), 1500, "synthetic row");

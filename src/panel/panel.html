@@ -10,7 +10,7 @@
     <input id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter tabs">
   </header>
   <div id="notice" hidden><span id="notice-text"></span>
-    <button id="notice-undo" hidden title="Undo: Ctrl+Shift+T">Undo</button>
+    <button id="notice-undo" hidden title="Undo: Alt+Shift+Z">Undo</button>
     <button id="notice-close" aria-label="Close">×</button>
   </div>
   <main id="tree" role="tree" aria-label="Tab tree" tabindex="0"></main>
@@ -19,6 +19,7 @@
   <footer id="bottombar">
     <button id="filter-toggle" title="Filter tabs (Ctrl+F)">⌕<span class="btn-cap">Filter</span></button>
     <button id="settings" title="Settings">⚙<span class="btn-cap">Settings</span></button>
+    <span id="undo-pill" hidden role="button" tabindex="0" title="Bring back the closed tab(s)">Undo close</span>
   </footer>
   <script src="../vendor/qrcode.js"></script>
   <script type="module" src="app.js"></script>

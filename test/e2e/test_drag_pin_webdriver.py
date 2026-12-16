@@ -92,13 +92,27 @@ def _pin_state(d, tab_id):
         str(tab_id))
 
 
-def test_pin_button_moves_the_tab_to_the_strip_and_back(h):
-    """FR-108 (FF model): the 📌 on a row pins the tab NATIVELY — the row disappears
-    and an icon shows in the pinned strip; Unpin from the strip's menu returns it."""
+def _pin_via_menu(d, tab_id):
+    """Open the row's context menu and click Pin tab."""
+    d.execute_script(
+        "const r = document.querySelector('#tree .row[data-id=\"%s\"]');"
+        "const b = r.getBoundingClientRect();"
+        "r.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true,"
+        " clientX: b.left + 40, clientY: b.top + 8}));" % tab_id)
+    WebDriverWait(d, W).until(lambda dd: dd.execute_script(
+        "return [...document.querySelectorAll('#ctxmenu .item')].some(e => /Pin tab/.test(e.textContent))"),
+        "row menu did not open")
+    d.execute_script(
+        "[...document.querySelectorAll('#ctxmenu .item')].find(e => /Pin tab/.test(e.textContent)).click();")
+
+
+def test_pin_moves_the_tab_to_the_strip_and_back(h):
+    """FR-108 (FF model): Pin tab pins the tab NATIVELY — the row disappears and an
+    icon shows in the pinned strip; Unpin from the strip's menu returns it.
+    (The per-row pin button was removed wave 6: the menu/keyboard do it.)"""
     d = _panel_with_three(h)
     bravo_id = row_of_label(d, "bravo")
-    d.execute_script(
-        "document.querySelector('#tree .row[data-id=\"%s\"] .pin').click();" % bravo_id)
+    _pin_via_menu(d, bravo_id)
     WebDriverWait(d, W).until(lambda _: _pin_state(d, bravo_id), "tab did not become pinned")
     WebDriverWait(d, W).until(lambda dd: dd.execute_script(
         "return !!document.querySelector('#pinned-strip .pcell[data-id=\"%s\"]');" % bravo_id),
@@ -165,8 +179,7 @@ def test_pinned_parent_gets_a_synthetic_children_row(h):
     panel_handle = d.current_window_handle
 
     # pin bravo: its row disappears, an icon appears in the strip
-    d.execute_script(
-        "document.querySelector('#tree .row[data-id=\"%s\"] .pin').click();" % bravo_id)
+    _pin_via_menu(d, bravo_id)
     WebDriverWait(d, W).until(lambda _: _pin_state(d, bravo_id), "bravo not pinned")
     WebDriverWait(d, W).until(lambda dd: dd.execute_script(
         "return !!document.querySelector('#pinned-strip .pcell[data-id=\"%s\"]');" % bravo_id),

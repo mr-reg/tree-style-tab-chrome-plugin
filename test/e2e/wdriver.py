@@ -451,6 +451,14 @@ def menu_click(d, pattern):
 def close_context(d):
     m = menu(d)
     if not m.get_attribute("hidden"):
+        # Escape is the trusted, geometry-free dismissal: when the menu is tall it
+        # can overlap the tree's own centre, and a real click then hits a menu item
+        d.find_element(By.ID, "tree").send_keys(Keys.ESCAPE)
+        try:
+            WebDriverWait(d, 3).until(lambda dd: menu(dd).get_attribute("hidden"))
+            return
+        except Exception:
+            pass
         d.find_element(By.ID, "tree").click()
         WebDriverWait(d, 5).until(lambda dd: menu(dd).get_attribute("hidden"))
 

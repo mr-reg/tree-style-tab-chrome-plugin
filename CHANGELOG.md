@@ -4,6 +4,34 @@ All notable changes to TreeTab are documented here.
 Versions follow SemVer; the build in `dist/` carries the same version as
 `dist-src/manifest.json` (guarded by `test/unit/versioning.test.js`).
 
+## [0.3.0] — 2026-12-16
+
+Two waves from daily driving (docs/UX-REVIEW.md waves 5-6):
+
+- "Close tabs below" is a visual cut line: it closes EVERYTHING you can see
+  below the anchor row — its whole subtree, another branch's subtree, foreign
+  roots — hierarchy does not matter (user: "below means everything on screen,
+  forget the hierarchy"). Chains of tabs no longer break the command (duplicate
+  ids in one remove call killed it silently), the anchor itself survives, and
+  after manual reorders (drag, Alt+I/O) the cut follows the screen, not the
+  hidden tab-strip order. Pinned tabs and the extension's own tab are never
+  swept; the close-threshold confirm now applies to this command too.
+- Row buttons: the per-row pin icon is gone (a once-a-week control does not
+  earn an icon — pin lives in the context menu, the strip, and Alt+Shift+P).
+  The close button is now a real X icon, always visible and larger, and rows
+  keep a right-hand gutter so the scrollbar never lands on top of it (user:
+  "when the scrollbar appears, hitting the close button is impossible").
+- The pinned-tab strip menu gained "Close tabs below" (the cut line no longer
+  has a hole where pinned tabs live), and Escape closes any context menu.
+- The panel owns scroll anchoring on close: closing a row never slides the list
+  under the pointer (rows above keep their pixels, the row below lands exactly
+  under the cursor); at the bottom of a scrolled list a temporary invisible
+  spacer holds the viewport instead of letting it jump, and it releases on the
+  first scroll.
+- The notice is the error surface only: routine actions (close, copy, dedup)
+  are silent, Undo lives in the footer pill, and the notice floats over the
+  tree without moving a single row.
+
 ## [0.2.0] — 2026-12-16
 
 Usability wave from real daily use.

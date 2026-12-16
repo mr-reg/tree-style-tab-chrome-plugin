@@ -86,6 +86,7 @@ function onBridgeMessage(msg) {
       state.windowId = msg.windowId ?? state.windowId;
       state.tree = msg.tree;
       state.tabs = new Map(msg.tabs.map((t) => [t.id, t]));
+      state._tabCount = msg.tabs.length; // the Diff close-detector counts from here
       state.groups = new Map((msg.groups || []).map((g) => [g.id, g]));
       state.settings = msg.settings || state.settings;
       applySettings();
@@ -95,6 +96,15 @@ function onBridgeMessage(msg) {
       if (msg.windowId && state.windowId && msg.windowId !== state.windowId) break;
       state.tree = msg.tree;
       state.tabs = new Map(msg.tabs.map((t) => [t.id, t]));
+      // FR-802: closes are silent, so the footer Undo pill is what shows an undo
+      // exists — refresh it whenever tabs died, whoever closed them (strip middle
+      // click, context menu, Ctrl+W in the browser, batch closes). Debounced: a
+      // burst of closes is one GetUndoCount.
+      if (state._tabCount != null && msg.tabs.length < state._tabCount) {
+        scheduleUndoPill();
+        lastCloseAt = Date.now(); // FR-803: hold FR-212 (see renderInner) — the survivor's
+      }                            // activation diff rides behind the close, timing is loose
+      state._tabCount = msg.tabs.length;
       if (msg.groups) state.groups = new Map(msg.groups.map((g) => [g.id, g]));
       if (msg.settings && msg.settings !== state.settings) { // FR-702: theme/density from options — no panel restart
         state.settings = msg.settings;
@@ -103,9 +113,10 @@ function onBridgeMessage(msg) {
       fullRender();
       break;
     case "Notification":
-      // review UX: recovery — a quiet banner without Undo (nothing to undo);
-      // the button goes to the report and is named by function (UX-rev: "Details" was vague)
-      showNotice(msg.text, false, msg.kind === "recovery" ? 20000 : undefined);
+      // FR-802: only the recovery kind (the tree lost something = catastrophe) may
+      // take the notice; routine notifications (tab closed etc.) are not shown.
+      if (msg.kind !== "recovery") break;
+      showNotice(msg.text, false, 20000);
       for (const old of noticeEl.querySelectorAll("#notice-details")) old.remove();
       if (msg.kind === "recovery" && msg.lost > 0) {
         const b = document.createElement("button");
@@ -264,14 +275,150 @@ function fullRender() {
   setTimeout(fire, 32);
 }
 
+let lastCloseAt = 0; // when a close was last observed (Diff detector / anchor pass) — FR-212 hold
+// ---------- FR-803: scroll anchoring on close ----------
+// User contract: closing a row must never slide the list under the pointer — the
+// row that was BELOW the closed one must end up exactly under the cursor, and at
+// the bottom of a scrolled list the content must NOT jump up to fill the hole
+// (a temporary invisible gap is taken instead, released on the first user scroll).
+// Deterministic math, so native anchoring is switched off in CSS (overflow-anchor:
+// none) and we own every adjustment. Proof of the formula (T=scrollTop, d=doc top
+// of the closed row, h=its height): a row below it sits at screen y - T before and
+// at y - h - T' after the DOM removal; stability wants T' = T - min(d, T) — which
+// covers all three cases at once: closed below the viewport (d >= T+h -> no
+// change), straddling the viewport top (d < T < d+h -> no change: the visible part
+// dies, the row below lands on its top), closed entirely above (d <= T -> subtract
+// d, and the rows above that shift down stay glued). One subtlety: "below" means
+// DOM order — several rows closing at once (Close below / Close subtree) each shift
+// the rows under THEM, so only the LAST (bottom-most) closed row matters; its d is
+// the largest, and the formula uses min(d, T) anyway, so pass the bottom-most.
+let lastPointerY = null; // client Y inside the panel; null until the mouse moves
+treeEl.addEventListener("pointermove", (e) => { lastPointerY = e.clientY; }, { passive: true });
+
+function captureScrollAnchor() {
+  if (!state.tree) return null;
+  const rect = treeEl.getBoundingClientRect();
+  const geo = new Map();
+  for (const r of treeEl.querySelectorAll(".row")) {
+    const b = r.getBoundingClientRect();
+    geo.set(r.dataset.id, { top: b.top - rect.top + treeEl.scrollTop, h: b.height });
+  }
+  if (!geo.size) return null;
+  return { t: treeEl.scrollTop, geo, tabs: state.tabs };
+}
+// does the DOM about to be rendered delete rows the user was looking at? decided
+// from the snapshot the render is about to paint (state.tabs is already the NEW one)
+function willDeleteRows(cap) {
+  // cap.geo is the rendered view (captured BEFORE state was applied); a rendered tab
+  // id that the model no longer has means this repaint deletes its row.
+  for (const id of cap.geo.keys()) {
+    const n = Number(id);
+    if (!Number.isInteger(n) || n < 0) continue; // synthetic/virtual rows never gate
+    if (!state.tabs.has(n)) return true;
+  }
+  return false;
+}
+function applyScrollAnchor(cap) {
+  if (!cap) return;
+  const alive = new Set([...treeEl.querySelectorAll(".row")].map((r) => r.dataset.id));
+  let delAbove = 0; // height of closed rows entirely above the viewport top
+  let anyClosed = false;
+  for (const [id, g] of cap.geo) {
+    if (alive.has(id)) continue;
+    if (cap.tabs.has(Number(id))) { removeCloseGap(); return; } // filter/collapse repaint, not a close
+    anyClosed = true;
+    if (g.top + g.h <= cap.t + 0.5) delAbove += g.h;
+  }
+  if (anyClosed) {
+    lastCloseAt = Date.now(); // FR-212 hold (belt: the Diff detector already stamped)
+    // Rows still above the fold must not slide: subtract what was removed from the
+    // region before the fold. Everything at/below the fold compacts the ordinary way —
+    // the row under the cursor is exactly what a compaction lists there. The viewport
+    // itself NEVER moves (T' = T unless content above the fold shrank): at the bottom
+    // of the list the shortened content would clamp scrollTop and jump the whole page,
+    // so a temporary invisible spacer (#close-gap) buys back the missing height —
+    // the "gap at the bottom" the user approved, released on the first user scroll.
+    const target = Math.max(0, cap.t - delAbove);
+    gapTop = target;
+    setCloseGap(target + treeEl.clientHeight - treeEl.scrollHeight);
+    if (Math.abs(treeEl.scrollTop - target) > 0.5) treeEl.scrollTop = target;
+    return;
+  }
+  // A repaint that deleted nothing (a title update, the survivor's activation diff)
+  // must preserve the close contract: renderInner wiped the spacer with the rest of
+  // the DOM, the content is short again, and the browser CLAMPS scrollTop to the new
+  // bottom — that clamp IS the jump the user hates. Remount the spacer and put the
+  // viewport back. Releasing on a real user gesture must not confuse the two:
+  // a clamp always lands exactly at the maximum, so scrollTop below/above the clamp
+  // point can only be the user (wheel/keys release eagerly via listeners anyway;
+  // this also catches scrollbar drags, which fire no events on the element).
+  if (gapH != null) {
+    const maxTop = treeEl.scrollHeight - treeEl.clientHeight;
+    if (Math.abs(treeEl.scrollTop - gapTop) > 0.5) {
+      const clamped = gapTop > maxTop + 0.5 && Math.abs(treeEl.scrollTop - maxTop) <= 1.5;
+      if (!clamped) { removeCloseGap(); return; } // the user moved us: the contract is spent
+    }
+    mountCloseGap();
+    treeEl.scrollTop = gapTop;
+  }
+}
+
+// ---------- the temporary bottom gap (#close-gap) ----------
+// gapH = wanted spacer height (null: none). It survives repaints (renderInner wipes
+// #tree children): every repaint remounts it from gapH until a user gesture clears it.
+let gapEl = null, gapH = null, gapTop = null; // gapTop: the anchored scrollTop the gap protects
+function setCloseGap(shortfall) {
+  const h = Math.ceil(shortfall);
+  if (h <= 0) { removeCloseGap(); return; } // the content is tall again: no gap needed
+  gapH = h;
+  mountCloseGap();
+}
+function mountCloseGap() {
+  if (gapH == null) return;
+  if (!gapEl || !treeEl.contains(gapEl)) {
+    gapEl = document.createElement("div");
+    gapEl.id = "close-gap";
+    gapEl.setAttribute("aria-hidden", "true");
+    treeEl.appendChild(gapEl);
+  }
+  gapEl.style.height = gapH + "px";
+}
+function removeCloseGap() {
+  gapH = null; gapTop = null;
+  if (!gapEl) return;
+  gapEl.remove();
+  gapEl = null;
+}
+// FR-803: "it is temporary — when I scroll, it goes away". Every USER scroll gesture
+// releases it; at the bottom of the list a wheel-up is the only gesture that even
+// produces a scroll event, and wheel always reaches us.
+treeEl.addEventListener("wheel", removeCloseGap, { passive: true });
+treeEl.addEventListener("touchstart", removeCloseGap, { passive: true });
+treeEl.addEventListener("keydown", removeCloseGap);
+
 function renderNow() {
+  const cap = captureScrollAnchor();
   const t0 = performance.now();
+  // a repaint that deletes rows is a CLOSE: the FR-803 anchor owns the viewport
+  // (and FR-212 must not fight it — closing a tab activates the neighbour, whose
+  // "scroll it into view" is exactly the jump the user is complaining about)
+  state._closing = cap ? willDeleteRows(cap) : false;
   try {
     renderInner(t0);
   } catch (e) {
     chk("renderErr:" + String(e && e.message || e).slice(0, 80));
     throw e;
   }
+  // FR-803 runs AFTER layout: the spacer math reads scrollHeight, and the DOM that
+  // renderInner just mounted has no geometry until a frame passes (measuring now
+  // sees a collapsed 0-height list and clamps scrollTop to garbage).
+  if (cap) scheduleAnchorFix(cap);
+}
+function scheduleAnchorFix(cap) {
+  let done = false;
+  const fix = () => { if (done) return; done = true; applyScrollAnchor(cap); };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => setTimeout(fix, 0));
+  setTimeout(fix, 32); // hidden panels get no frames; still better than a mis-clamp
 }
 function renderInner(t0) {
   treeEl.textContent = "";
@@ -343,17 +490,15 @@ function renderInner(t0) {
       more.onclick = (e) => { e.stopPropagation(); state.deeper.add(n.id); fullRender(); };
       badges.insertBefore(more, badges.firstChild);
     }
-    // FR-108 (FF-style): one click pins the tab natively — it leaves the tree and
-    // joins the icon strip above. Group/virtual rows are not tabs: no button.
-    if (n.kind === "tab") {
-      const pinBtn = document.createElement("span");
-      pinBtn.className = "pin";
-      pinBtn.textContent = "📌";
-      pinBtn.title = STR.pinTabHere;
-      badges.appendChild(pinBtn);
-    }
+    // FR-108 (user 2026-12-16): NO per-row pin button — a once-a-week control does
+    // not earn an icon on every row (it fought the close button for space). Pinning
+    // lives in the context menu, the strip menu, and Alt+Shift+P.
     const closeBtn = document.createElement("span");
-    closeBtn.className = "close"; closeBtn.textContent = "×"; // the policy is in the tooltip (review: "what happens to children")
+    closeBtn.className = "close";
+    // FR-116 wave: a real ✕ icon, always visible — the tiny faint "×" was a hover
+    // treasure hunt, and the policy about children stays in the tooltip.
+    closeBtn.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">'
+      + '<path d="M4.6 4.6 11.4 11.4 M11.4 4.6 4.6 11.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
     if (n.kind === "pinned-virtual") closeBtn.hidden = true; // a synthetic row closes nothing
     {
       const kidsN = countDescendantTabs(n.id); // review: what happens to children is visible BEFORE the click
@@ -382,8 +527,11 @@ function renderInner(t0) {
     treeEl.appendChild(nb);
   }
   updateEmptyState();
-  // FR-212: auto-scroll to the active tab (if it scrolled out of view)
-  if (state.settings.autoScrollToActive !== false) {
+  // FR-212: auto-scroll to the active tab (if it scrolled out of view).
+  // FR-803 override: while a close is settling (this repaint deletes rows, or one
+  // happened in the last moment — activation of the survivor arrives as a SEPARATE
+  // diff a tick later), the newly active neighbour must not pull the viewport.
+  if (state.settings.autoScrollToActive !== false && !state._closing && Date.now() - lastCloseAt > 1500) {
     const act = treeEl.querySelector(".row.active");
     if (act) {
       const r = act.getBoundingClientRect(), tr = treeEl.getBoundingClientRect();
@@ -474,6 +622,9 @@ function openPinnedContextMenu(id, x, y) {
     { label: STR.unpinTab, run: () => cmd({ m: "PinTab", tabId: id, pinned: false, windowId: state.windowId }) },
     { label: STR.reloadTab, run: () => cmd({ m: "ReloadTabs", tabIds: [id] }).catch(() => {}) },
     { label: STR.closeTab, danger: true, run: () => cmd({ m: "CloseTab", tabId: id }).catch(() => {}) },
+    // FR-116: pinned tabs have no row, but the cut line still exists: everything
+    // after the pinned tab in the native order closes (the strip mirrors the line).
+    { label: STR.closeTabsBelow, danger: true, run: () => closeBelowStrip(id) },
   ];
   for (const it of items) {
     const el = document.createElement("div");
@@ -551,7 +702,7 @@ function openRecoveryReport() {
         const on = (e) => {
           const row = e.target.closest(".row"); if (!row) return;
           cmd({ m: "MoveTab", tabId: r.id, parentId: Number(row.dataset.id), refTabId: null, windowId: state.windowId })
-            .then(() => showNotice("Re-linked", false)).catch(() => showNotice("Re-link failed", false));
+            .catch(() => showNotice("Re-link failed", false)); // success is visible in the tree itself
         };
         document.addEventListener("click", on, { once: true, capture: true });
       };
@@ -561,6 +712,10 @@ function openRecoveryReport() {
     dlg.onclick = (e) => { if (e.target === dlg) dlg.remove(); };
   });
 }
+// FR-802 (user decision 2026-12-16): the notice is the ERROR surface only —
+// routine actions never flash a bar (the old "Tab closed" banner flashed on every
+// close and pushed the tree around). It also floats over the rows (#notice is
+// position:absolute inside #tree), so even an error never shifts a tab.
 function showNotice(text, withUndo, ms) {
   $("#notice-text").textContent = text;
   $("#notice-undo").hidden = !withUndo;
@@ -568,6 +723,24 @@ function showNotice(text, withUndo, ms) {
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => { noticeEl.hidden = true; }, ms ?? (withUndo ? 30000 : 8000));
 }
+
+// FR-802: Undo lives in the footer as a quiet pill — an affordance, not a banner.
+const undoPill = $("#undo-pill");
+let undoPillTimer = null;
+function updateUndoPill() {
+  cmd({ m: "GetUndoCount" }).then((n) => {
+    undoPill.hidden = !(n > 0);
+    undoPill.textContent = n > 1 ? `Undo close (${n})` : "Undo close";
+  }).catch(() => { undoPill.hidden = true; });
+}
+function scheduleUndoPill() { // a burst of closes is one round-trip
+  clearTimeout(undoPillTimer);
+  undoPillTimer = setTimeout(updateUndoPill, 350);
+}
+undoPill.addEventListener("click", () => {
+  cmd({ m: "UndoClose", count: 1 }).catch(() => {});
+  scheduleUndoPill(); // the pill must disappear once the undo stack drains
+});
 $("#notice-close").onclick = () => {
   noticeEl.hidden = true;
   for (const b of noticeEl.querySelectorAll("#notice-details")) b.remove();
@@ -621,13 +794,52 @@ treeEl.addEventListener("contextmenu", (e) => {
 });
 
 async function closeFromList(id) {
-  try { await cmd({ m: "CloseTab", tabId: id }); showNotice(STR.noticeClosed, true); }
+  try { await cmd({ m: "CloseTab", tabId: id }); updateUndoPill(); } // FR-802: silent close, Undo in the footer
   catch { /* the tab is already dead */ }
 }
 
 function toggleSelect(id) {
   if (state.selection.has(id)) state.selection.delete(id); else state.selection.add(id);
   fullRender();
+}
+/**
+ * FR-116 (user decision 2026-12-16, v3): "close tabs below" is a VISUAL CUT LINE.
+ * Everything the eye sees strictly BELOW the anchor row closes — hierarchy does not
+ * matter: the anchor's own children, foreign roots, another branch's subtree. The
+ * anchor row survives (that is what "below" means, as in TST; closing the anchor is
+ * a separate × click).
+ * Mechanics: the rendered row list in visual order (after manual reorders that is
+ * NOT the native strip order), cut under the anchor, and every below-row brings the
+ * rows it HIDES under itself (collapsed branch / depth truncation live AT the branch
+ * row). Duplicates are deduped with a Set — and that dedup is load-bearing: a chain
+ * tree (each tab opened from the previous) visits descendants through every
+ * ancestor, and chrome.tabs.remove throws on a repeated id, which used to kill the
+ * whole command silently. Rows hidden by a filter are not on screen, so not "below".
+ */
+function idsBelow(id) {
+  const rows = visibleRows().filter((r) => !state.filter || matchesFilter(r) || hasMatchingDescendant(r));
+  const i = rows.findIndex((r) => String(r.id) === String(id));
+  if (i < 0) return null;
+  const tail = rows.slice(i + 1);
+  const visibleTail = new Set(tail.map((r) => String(r.id)));
+  const out = [], seen = new Set();
+  const add = (rid) => {
+    if (seen.has(rid)) return;
+    seen.add(rid);
+    if (state.pinnedVirtual.has(rid) || state.rowsSkip?.has(rid)) return;
+    const n = state.nodeById.get(rid);
+    if (n && n.kind === "tab") out.push(rid); // group rows are containers, not tabs
+  };
+  for (const r of tail) {
+    add(r.id);
+    const stack = [...(state.childMap.get(r.id) || [])]; // hidden descendants ride on their row
+    while (stack.length) {
+      const x = stack.pop();
+      if (!visibleTail.has(String(x))) add(x);
+      stack.push(...(state.childMap.get(x) || []));
+    }
+  }
+  return out;
 }
 function rangeSelect(id) {
   // range over visible rows from the last selected/active one
@@ -695,7 +907,7 @@ function openContextMenu(id, x, y) {
       items.push({ label: t?.nativeGroupId ? STR.nativeGroupOut : STR.nativeGroupIn,
         run: () => nativeGroupDialog(id, t) });
     }
-    items.push({ label: STR.closeTabsBelow, danger: true, run: () => cmd({ m: "CloseBelow", tabId: id }) });
+    items.push({ label: STR.closeTabsBelow, danger: true, run: () => closeBelowWithConfirm(id) });
     items.push({ label: STR.closeOthers, danger: true, run: () => closeOthersWithConfirm(id) });
     if (kids) {
       items.push({ sep: true });
@@ -712,7 +924,7 @@ function openContextMenu(id, x, y) {
     items.push({ label: STR.newGroup, run: () => cmd({ m: "NewGroup", windowId: state.windowId }).then((gid) => cmd({ m: "RenameGroup", groupId: gid, title: "" })) });
     items.push({ sep: true });
     items.push({ label: STR.expandAll, run: () => cmd({ m: "ExpandAll", windowId: state.windowId }) });
-    items.push({ label: STR.undoClose, kbd: "Ctrl+Shift+T", run: () => undoLast() });
+    items.push({ label: STR.undoClose, kbd: "Alt+Shift+Z", run: () => undoLast() }); // the real command (manifest)
     items.push({ label: STR.reopenClosed, run: () => cmd({ m: "ReopenClosed", count: 1 }) });
     items.push({ label: STR.dedupeTabs, run: () => dedupeDialog() });
     items.push({ label: STR.openFolderAsTree, run: () => folderPicker() });
@@ -742,8 +954,8 @@ function openContextMenu(id, x, y) {
 /** FR-505: subtree links — to the clipboard + QR modal (vendor qrcode-generator, MIT). */
 async function copyLinksQr(id) {
   const text = await cmd({ m: "CopyLinks", tabId: id });
-  if (!text) { showNotice("No http(s) links in subtree", false); return; }
-  try { await navigator.clipboard.writeText(text); showNotice("Links copied", false); } catch { window.prompt("Copy links:", text); }
+  if (!text) { console.log("copy-links: none in subtree"); return; } // FR-802: silence for routine results
+  try { await navigator.clipboard.writeText(text); } catch { window.prompt("Copy links:", text); }
   try {
     if (state.settings.qrEnabled === false) return; // FR-505: disabled in settings
     // (rev UX-review: it used to be `settings.qrEnabled` — window.settings is <button id=settings>, the toggle never worked)
@@ -777,9 +989,8 @@ async function copyLinksQr(id) {
   } catch { /* QR didn't fit (too many links) — no big deal */ }
 }
 async function undoLast() {
-  const n = await cmd({ m: "GetUndoCount" }).catch(() => 0);
   await cmd({ m: "UndoClose", count: 1 });
-  if (n > 1) showNotice(`More undo steps: ${n - 1}`, false);
+  updateUndoPill(); // FR-802: the pill shows what remains (it also refreshes its label)
 }
 async function nativeGroupDialog(id, t) {
   if (t?.nativeGroupId) { await cmd({ m: "SetNativeGroup", tabId: id, groupId: -1 }); return; }
@@ -828,6 +1039,24 @@ async function backupsMenu() {
   if (!list.length) { const el = document.createElement("div"); el.className = "item"; el.textContent = "(no backups yet)"; ctxEl.appendChild(el); }
   ctxEl.hidden = false;
 }
+async function closeBelowStrip(id) {
+  const t = tabOf(id); if (!t) return;
+  const win = [...state.tabs.values()].filter((x) => x.windowId === (t.windowId ?? state.windowId)
+    && x.index >= t.index && !x.pinned);
+  const ids = win.map((x) => x.id).filter((x) => x !== id); // the pinned tab itself survives
+  await closeBelowSend(id, ids);
+}
+async function closeBelowWithConfirm(id) {
+  const ids = idsBelow(id);
+  if (!ids || !ids.length) return; // nothing below the anchor on screen — stay silent
+  await closeBelowSend(id, ids);
+}
+async function closeBelowSend(id, ids) {
+  if (!ids || !ids.length) return;
+  const r = await cmd({ m: "CloseBelow", tabId: id, ids });
+  if (r && r.needConfirm && !window.confirm(`Close ${r.impact} tabs below? (pinned are kept)`)) return;
+  await cmd({ m: "CloseBelow", tabId: id, ids, confirmed: true });
+}
 async function closeOthersWithConfirm(id) {
   const r = await cmd({ m: "CloseOthers", tabId: id });
   if (r && r.needConfirm && !window.confirm(`Close ${r.impact} other tabs? (pinned are kept)`)) return;
@@ -871,7 +1100,7 @@ async function ungroup(id) {
 }
 function dedupeDialog() {
   cmd({ m: "Deduplicate", windowId: state.windowId }).then((groups) => {
-    if (!groups?.length) { showNotice("No duplicate tabs", false); return; }
+    if (!groups?.length) return; // FR-802: nothing to report
     openDedupeMenu(groups);
   });
 }
@@ -946,7 +1175,7 @@ async function applyDrop(ids, targetId, mode) {
   const tnode = state.nodeById.get(targetId);
   if (!tnode) return;
   if (tnode.kind === "pinned-virtual") { // a pinned tab's children have no real parent to join
-    showNotice(STR.pinnedRowNoDrop, false);
+    return; // FR-802: an illegal drop is silent (the drop cursor already said "no")
     return;
   }
   try {
@@ -1217,6 +1446,7 @@ document.addEventListener("keydown", (e) => {
   const inInput = e.target.tagName === "INPUT";
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !e.shiftKey) { e.preventDefault(); toggleFilter(true); return; }
   if (inInput) return;
+  if (e.key === "Escape" && !ctxEl.hidden) { closeContextMenu(); return; } // UX wave 6: Esc dismisses the menu
 // "type = filter" as in TST: a letter pressed on the tree opens the filter with that character
   if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && /[\p{L}\p{N}\/.]/u.test(e.key)) {
     e.preventDefault(); toggleFilter(true); filterEl.value = state.filter = e.key;
@@ -1289,10 +1519,10 @@ function initNewTabRow(nb) {
     if (e.button !== 1) return;
     e.preventDefault();
     let text = "";
-    try { text = (await navigator.clipboard.readText()).trim(); } catch { showNotice("Clipboard not readable", false); return; }
+    try { text = (await navigator.clipboard.readText()).trim(); }
+    catch { cmd({ m: "NewTab", parentId: null, windowId: state.windowId }); return; } // clipboard blocked -> just a new tab
     const url = text.match(/^https?:\/\/\S+/)?.[0];
-    if (!url) { showNotice("Clipboard has no URL", false); return; }
-    const active = [...state.tabs.values()].find((t) => t.active);
+    if (!url) { cmd({ m: "NewTab", parentId: null, windowId: state.windowId }); return; } // FR-802: no banner — fall back to a plain new tab
     cmd({ m: "NewTab", parentId: null, windowId: state.windowId, url }); // a clipboard URL is a destination, not a child
   });
   let pressTimer = null;

@@ -34,8 +34,10 @@ await import(new URL("panel/app.js", `file://${process.env.OUT}/`).href).catch((
 });
 console.log("[build] ESM graph OK");
 EOF
-# prod mode: strip e2e hooks if --prod is passed
-if [[ "${1:-}" == "--prod" ]]; then
+# Developer hooks are stripped by DEFAULT (this is what ships and what the store
+# reviews): the external trigger in sw.js + externally_connectable exist only for
+# scripts/sidebar_probe.py. Pass --dev to keep them (build a local debug dist).
+if [[ "${1:-}" != "--dev" ]]; then
   python3 - "$out/bg/sw.js" <<'EOF'
 import re, sys
 p = sys.argv[1]

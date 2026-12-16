@@ -36,9 +36,10 @@ def active_url(h):
 
 
 def test_dblclick_closes_row_with_undo(h):
-    """FR-402/FR-115: double-clicking a row closes the tab, the notice offers Undo.
+    """FR-402/FR-115: double-clicking a row closes the tab, the pill offers Undo.
 
-    closeTabOnDoubleClick is on by default; closeFromList -> notice with Undo."""
+    closeTabOnDoubleClick is on by default; closeFromList is silent (FR-802) and the
+    footer Undo pill appears."""
     open_page(h, "b")
     h.panel()
     d = h.driver
@@ -50,11 +51,11 @@ def test_dblclick_closes_row_with_undo(h):
         "r.dispatchEvent(new MouseEvent('click',{bubbles:true,view:window,detail:1}));"
         "r.dispatchEvent(new MouseEvent('click',{bubbles:true,view:window,detail:2}));")
     wait_tabs_with(h, "bravo", 0)
+    # FR-802: dblclick close is silent; the footer pill carries Undo
     WebDriverWait(d, 10).until(lambda dd: dd.execute_script(
-        "const n=document.getElementById('notice');"
-        "return !!n && !n.hidden && !document.getElementById('notice-undo').hidden;"),
-        "no notice with Undo after dblclick")
-    d.execute_script("document.getElementById('notice-undo').click();")
+        "const p=document.getElementById('undo-pill');"
+        "return !!p && !p.hidden;"), "no Undo pill after dblclick close")
+    d.execute_script("document.getElementById('undo-pill').click();")
     wait_tabs_with(h, "bravo", 1)
 
 

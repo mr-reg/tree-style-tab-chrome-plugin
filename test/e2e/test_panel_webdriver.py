@@ -264,12 +264,12 @@ def test_close_notice_offers_undo_and_undo_restores(h):
     wait_tabs_with(h, "charlie", 0)
     to_panel(h)
     WebDriverWait(d, 15).until(lambda dd: "Charlie" not in labels_js(dd))
-    # the notice lives on the hidden attribute (app.js: noticeEl.hidden = false)
+    # FR-802 (2026-12-16): closes are SILENT — no notice banner. The Undo affordance
+    # is the footer pill; it must appear on any close, including this one.
     WebDriverWait(d, 10).until(lambda dd: dd.execute_script(
-        "const n=document.getElementById('notice');"
-        "return !!n && !n.hidden && !document.getElementById('notice-undo').hidden;"),
-        "notification with Undo did not appear")
-    d.execute_script("document.getElementById('notice-undo').click();")
+        "const p=document.getElementById('undo-pill');"
+        "return !!p && !p.hidden;"), "the Undo pill did not appear after a close")
+    d.execute_script("document.getElementById('undo-pill').click();")
     wait_tabs_with(h, "charlie", 1)
     to_panel(h)
     WebDriverWait(d, LONG).until(lambda dd: any("charlie" in x.lower() for x in labels_js(dd)),

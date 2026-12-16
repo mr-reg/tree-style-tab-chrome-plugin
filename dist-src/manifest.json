@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TreeTab",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Bring order to your tabs: a vertical list in the side panel where you can see which tab was opened from which.",
   "minimum_chrome_version": "116",
   "permissions": ["sidePanel", "tabs", "tabGroups", "storage", "bookmarks", "contextMenus", "alarms", "clipboardRead"],

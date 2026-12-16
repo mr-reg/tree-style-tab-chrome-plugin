@@ -205,9 +205,27 @@ test("FR-212: auto-scroll to the active tab (scrollIntoView when it leaves the v
 test("FR-800/notice: recovery is a quiet banner — Details yes, Undo no (UX review); the Undo button sends UndoClose", async () => {
   const h = await panel();
   try {
+    // FR-802 (user 2026-12-16): routine notifications are DROPPED — closing a tab must
+    // never flash a bar over the tree. Only the recovery kind may reach the user.
     h.broadcast({ kind: "closed", text: "Closed 1 tab" });
-    await until(() => !h.$("#notice").hidden, 1500, "notice shown");
-    assert.equal(h.$("#notice-undo").hidden, true, "no undo btn for plain notice");
+
+test("FR-802: closing tabs by any path refreshes the Undo pill (the notice is silent)", async () => {
+  // The pill is the ONLY close feedback now — it must appear when the browser
+  // itself closes a tab (Ctrl+W), not only when the panel's own close was pressed.
+  const h = await panel();
+  try {
+    assert.equal(h.$("#undo-pill").hidden, true, "no undo at the start");
+    // kill a tab in the background: the Diff arrives with one tab less
+    await h.svc.cmdCloseTab({ tabId: 10, successor: 11 });
+    await h.until(() => h.requestsOf("GetUndoCount").length >= 1, 2000, "pill refreshed after a close");
+    await h.until(() => h.$("#undo-pill").hidden === false, 2000, "pill shows the pending undo");
+    // pressing it undoes and the pill goes away when the stack drains
+    await h.clickEl(h.$("#undo-pill"));
+    await h.until(() => h.requestsOf("UndoClose").length >= 1, 2000, "UndoClose sent");
+  } finally { h.cleanup(); }
+});
+    await h.tick(80);
+    assert.equal(h.$("#notice").hidden, true, "a routine 'closed' notification stays silent");
     h.broadcast({ kind: "recovery", text: "restored", lost: 2 });
     await until(() => !!h.doc.getElementById("notice-details"), 1500, "details button for recovery");
     assert.match(h.doc.getElementById("notice-details").textContent, /Show 2 unplaced tabs/,
@@ -222,5 +240,18 @@ test("FR-800/notice: recovery is a quiet banner — Details yes, Undo no (UX rev
     h.$("#notice-undo").hidden = false;
     await h.clickEl(h.$("#notice-undo"));
     await until(() => h.requestsOf("UndoClose").length >= 1, 1500, "UndoClose sent");
+  } finally { h.cleanup(); }
+});
+
+test("wave 6: Escape closes the tab context menu", async () => {
+  const h = await panel();
+  try {
+    const id = h.rows()[1].dataset.id;
+    h.rowOf(id).dispatchEvent(new h.win.MouseEvent("contextmenu", h.mouseEv(40, 40)));
+    await h.tick(30);
+    assert.equal(h.$("#ctxmenu").hidden, false, "menu opened");
+    h.doc.dispatchEvent(new h.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await h.tick(30);
+    assert.equal(h.$("#ctxmenu").hidden, true, "Escape dismissed the menu");
   } finally { h.cleanup(); }
 });

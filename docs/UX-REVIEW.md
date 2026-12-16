@@ -141,3 +141,30 @@ strip. What was rebuilt:
 Rejected: keeping both models behind a setting (two ways to pin = a manual page,
 and the old one was rejected, not merely disliked). Dropped settings: `pinnedStyle`
 (rows do not exist), `dropToPin` (no pinned row to drop onto).
+
+## Wave 5 (2026-12-16, evening) — notices, scroll stability, "Close tabs below"
+
+Three complaints from real daily use; all three were about the panel lying about
+where things are: a banner that moved the tree, a list that jumped under the
+cursor when closing, and a command that closed by the invisible strip order
+instead of what the eye sees.
+
+| # | Finding | Change | Test |
+|---|---------|--------|------|
+| 43 | Every tab close flashed a "Tab closed" notice; it pushed rows around and blinked out at random | the notice is the ERROR surface only (recovery of unplaced tabs): routine notifications are dropped, Undo lives in the footer pill, the notice is an absolute-positioned overlay outside #tree — it cannot move a row by a pixel | unit: 'closed' notification keeps #notice hidden; jsdom copy-links asserts #notice stays hidden; live: notice show/hide moves no row |
+| 44 | Closing a row in a long scrolled list slid the list: the pointer landed on the tab ABOVE where the next one used to be; closing at the bottom scrolled the shortened list | the panel owns scroll anchoring (CSS `overflow-anchor:none` + JS): rows above the fold never slide, the row below lands on the closed row's old top (under the cursor), and at the bottom an invisible temporary spacer (#close-gap) absorbs the missing height — viewport scrollTop never moves. The spacer releases on the first user scroll/view change. FR-212 auto-scroll-to-active is held for 700 ms after a close (the survivor's activation diff must not pull the viewport) | live: mid-list close (scrollTop static, row below lands at the closed top), bottom close (spacer mounts, rows above static, wheel releases), view change releases the spacer |
+| 45 | "Close tabs below" closed by the NATIVE tab-strip index: after any manual reorder it closed the wrong set; group rows (no live tab) silently did nothing; pinned tabs below were swept; no confirm above the threshold | the panel sends the concrete list of ids BELOW in the VISIBLE tree (collapsed branches fold into their branch row — they live at its position; filtered-out rows are not "below"); the service revalidates every id (alive, same window, not pinned, not the extension's own tab) and honours closeConfirmThreshold with a confirm; the legacy native-index path stays for keyboard callers | 5 unit cases (tree-order list wins over strip, pinned/foreign/dead ids survive, threshold confirm round-trip, undo restores the set); 6 jsdom panel cases (payload = rows below, reordered tree, collapsed branch, anchor/above never in list, last row = silent no-op, filter); 5 live cases incl. a native strip move that contradicts the tree and a pinned tab under the cut line |
+
+## Wave 6 (2026-12-16, late) — the cut line must be the SCREEN, not the tree
+
+The row-45 fix still trusted the tree: the user's chain window (each tab opened
+from the previous) exposed that "below" in their head is a horizontal line across
+the panel — everything the eye sees under the cursor, hierarchy be damned.
+
+| # | Finding | Change | Test |
+|---|---------|--------|------|
+| 46 | On a CHAIN tree "Close tabs below" did nothing: the recursive walk visits every descendant through every ancestor, emitted duplicate ids, and chrome.tabs.remove THROWS on a repeated id — the whole command died silently | idsBelow() cuts the rendered row list at the anchor and dedupes with a Set; the service defensively dedupes again; below-rows bring the rows they HIDE (collapsed branch / depth truncation sit at the branch row) | jsdom chain-tree regression (whole subtree below closes, zero duplicates) + live matrix close-below suite |
+| 47 | "below" excluded the anchor's own children when they branched below; the user wants them gone too ("forget the hierarchy") | the cut is strictly visual: every row under the anchor in screen order, whatever branch it belongs to; the anchor itself survives (closing it is a separate × click, like TST) | jsdom: subtree of another branch below the anchor closes; live: anchor + everything under it, pinned survive |
+| 48 | The per-row pin icon cost space and fought the close button for a control used once a week; the close "×" was a tiny faint glyph you had to hunt for; when the scrollbar appeared it landed ON the close button — "impossible to hit" | the pin button is gone from rows (menu / strip / Alt+Shift+P); close is a real X icon, always visible, 20 px hit area; rows keep a 14 px right gutter and the tree uses scrollbar-gutter:stable, so the bar never covers the button | live: button opacity/size, its box stays left of the scrollbar, a real CDP mouse click at its coordinates closes the row |
+| 49 | "Close tabs below" did not exist on pinned tabs (they have no rows), so the cut line had a hole in it | the pinned strip's context menu offers the same command: everything after the pinned tab in the native order closes (the pinned tab itself never does) | unit: strip-path payload keeps the pinned anchor, closes the native tail |
+| 50 | A tall context menu could not be dismissed by keyboard, and a click on the tree behind it hit a menu item that overlapped the point | Escape closes the menu (native-OS behaviour users expect); test helpers dismiss with Escape instead of clicking blind geometry | jsdom: Escape hides #ctxmenu; live suite (close_context helper) |

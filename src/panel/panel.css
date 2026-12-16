@@ -33,7 +33,7 @@ body[data-theme="contrast"] .row { border-bottom: 1px solid #777; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; } /* a display rule below must never beat the hidden attribute */
 html, body { margin:0; height:100%; }
-body { display:flex; flex-direction:column; background:var(--bg); color:var(--fg);
+body { position:relative; display:flex; flex-direction:column; background:var(--bg); color:var(--fg);
   font: 13px/1.35 var(--font); overflow:hidden; user-select:none; }
 
 #topbar { padding:6px; border-bottom:1px solid var(--guide); }
@@ -41,14 +41,20 @@ body { display:flex; flex-direction:column; background:var(--bg); color:var(--fg
   background:var(--bg); color:var(--fg); outline:none; }
 #filter:focus { border-color: var(--accent); }
 
-#notice { display:flex; gap:8px; align-items:center; margin:6px; padding:6px 8px;
-  background:var(--hover); color:var(--fg); border-radius:var(--radius); font-size:12px;
-  border-left:3px solid var(--accent); } /* review UX: neutral tone, accent on the left */
+/* FR-802 (user decision 2026-12-16): the notice is an ERROR surface, not a chat.
+   Routine actions (tab closed, links copied) must never flash a bar — and a bar
+   must never push the tree around: it floats over the rows, pinned to the top of
+   the scroll container. */
+#notice { display:flex; gap:8px; align-items:center; position:absolute; top:8px; left:8px; right:8px;
+  z-index:60; padding:6px 8px; background:Canvas; color:var(--fg); border-radius:var(--radius);
+  font-size:12px; border:1px solid var(--guide); border-left:3px solid #d93025;
+  box-shadow:0 4px 14px rgba(0,0,0,.35); }
 #notice button { margin-left:auto; background:none; border:0; color:inherit; cursor:pointer; }
 
-main#tree { flex:1; overflow-y:auto; overflow-x:hidden; padding:4px 0; position:relative; }
+main#tree { flex:1; overflow-y:auto; scrollbar-gutter:stable; overflow-x:hidden; overflow-anchor:none; padding:4px 0; position:relative; // FR-803: the panel owns scroll anchoring (JS); native anchoring would fight it }
 
-.row { display:flex; align-items:center; height:var(--row-h); gap:4px; padding-right:6px;
+.row { display:flex; align-items:center; height:var(--row-h); gap:4px;
+  padding-right:14px; /* FR-116 wave: keep the close button clear of the overlay scrollbar */
   /* FR-101: visual level indent — app.js sets --depth */
   padding-left:calc(var(--indent) * var(--depth, 0));
   position:relative; white-space:nowrap; cursor:default; }
@@ -69,15 +75,13 @@ main#tree { flex:1; overflow-y:auto; overflow-x:hidden; padding:4px 0; position:
 .label { flex:1; overflow:hidden; text-overflow:ellipsis; min-width:0; }
 .row.unread .label { font-weight:600; }
 .badges { display:flex; gap:3px; color:var(--fg-dim); font-size:10px; flex:none; }
-.badges .close { cursor:pointer; opacity:.28; font-size:12px; } /* UX-rev: close is visible even without hover */
-.badges .pin { cursor:pointer; opacity:0; font-size:11px; filter:grayscale(1); }
-.badges .pin.on { opacity:.85; filter:none; }
-.row:hover .badges .pin, .badges .pin:focus-visible { opacity:.85; filter:none; }
-.row:hover .badges .pin:hover { opacity:1; }
+.badges .close { cursor:pointer; opacity:.75; display:inline-flex; align-items:center; justify-content:center;
+  width:20px; height:20px; border-radius:5px; color:var(--fg-dim); flex:none; }
+.badges .close svg { display:block; }
 body.pointer-drag { cursor:grabbing; }
 body.pointer-drag .row { cursor:grabbing; }
 .row:hover .badges .close, .badges .close:focus-visible { opacity:1; }
-.badges .close:hover { color:var(--danger); }
+.badges .close:hover { color:var(--danger); background:var(--hover); }
 
 /* branch guide lines (FR-202) */
 .guides { position:absolute; inset:0; pointer-events:none; }
@@ -113,6 +117,11 @@ footer button .btn-cap { font-size:11px; }
 @media (max-width: 240px) { #filter-toggle .btn-cap, #settings .btn-cap { display:none; } }
 footer button:hover { background:var(--hover); color:var(--fg); }
 footer button.on { background:var(--active); color:var(--fg); }
+/* FR-802: Undo for a closed tab is a quiet pill in the footer — an affordance,
+   not a banner (the browser closes tabs silently too) */
+#undo-pill { margin-left:auto; align-self:center; font-size:11px; padding:3px 8px; border-radius:9px;
+  background:var(--active); color:var(--fg); cursor:pointer; border:1px solid var(--guide); }
+#undo-pill:hover { border-color: var(--accent); }
 
 /* FR-202 (Firefox model): the New tab row is the last row of the tree, not a
    toolbar button — a dim tab-like line */
@@ -180,3 +189,7 @@ body[data-anim="off"] * { transition: none !important; animation: none !importan
 #notice button { margin-left: 6px; }
 
 .empty-hint { padding: 10px 14px; color: var(--fg-dim); font-size: 12px; font-style: italic; }
+
+/* FR-803: invisible spacer that keeps the viewport anchored after closing a row
+   at the bottom of a scrolled list; released on the first user scroll. */
+#close-gap { flex: none; width: 100%; pointer-events: none; }
