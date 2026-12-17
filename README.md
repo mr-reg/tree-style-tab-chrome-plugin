@@ -53,6 +53,20 @@ Vertical, so the native strip becomes a thin rail and the tree sits on the
 right. The extension cannot hide the horizontal tab strip itself — no
 extension can (verified empirically, see `04-feasibility-gaps.md` §G-19).
 
+## Releases
+
+- Source of truth: git tag `vX.Y.Z` == `dist-src/manifest.json` version
+  (gated by the unit tests). Pushing the tag runs the `release.yml` workflow:
+  regression gate, GitHub Release with two zips — `treetab-<v>.zip`
+  (unpacked-load folder) and `treetab-store-<v>.zip` (Chrome Web Store, flat) —
+  and, once the CWS secrets are configured, upload + publish via the store API.
+- The FIRST store item must be uploaded once manually in the
+  [Developer Dashboard](https://chrome.google.com/webstore/devconsole) (the API
+  cannot create items); `docs/STORE-LISTING.md` is the copy-paste kit for that.
+- Local builds: `bash scripts/make_package.sh` (folder zip) /
+  `bash scripts/make_store_zip.sh` (store zip). `scripts/build.sh` strips
+  developer hooks by default; `--dev` keeps them for the local probes.
+
 ## Repository layout
 
 | Path | Contents |

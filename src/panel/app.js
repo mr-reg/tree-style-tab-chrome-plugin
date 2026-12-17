@@ -94,6 +94,17 @@ function onBridgeMessage(msg) {
       break;
     case "Diff": // = WindowTree: all nodes+tabs of the window (M1; virtualization — M3)
       if (msg.windowId && state.windowId && msg.windowId !== state.windowId) break;
+      // FR-803: remember HERE (before the model is replaced) which rows this diff
+      // kills — renderInner mounts the spacer synchronously from this knowledge,
+      // before the frame is painted, so the browser never gets a chance to clamp
+      // scrollTop and jump the list.
+      pendingClosed = null;
+      if (state.tree && state._tabCount != null && msg.tabs.length < state._tabCount) {
+        const alive = new Set(msg.tabs.map((x) => String(x.id)));
+        const dying = new Set();
+        for (const id of state.tabs.keys()) if (!alive.has(String(id))) dying.add(String(id));
+        pendingClosed = dying;
+      }
       state.tree = msg.tree;
       state.tabs = new Map(msg.tabs.map((t) => [t.id, t]));
       // FR-802: closes are silent, so the footer Undo pill is what shows an undo
@@ -295,6 +306,11 @@ let lastCloseAt = 0; // when a close was last observed (Diff detector / anchor p
 let lastPointerY = null; // client Y inside the panel; null until the mouse moves
 treeEl.addEventListener("pointermove", (e) => { lastPointerY = e.clientY; }, { passive: true });
 
+// FR-803 close contract state: pendingClosed = ids the incoming diff kills (set by
+// the Diff handler); anchorCap/anchorClosed = what the current render is working with;
+// anchorSynced marks a render whose contract was applied synchronously in renderInner.
+let pendingClosed = null;
+let anchorCap = null, anchorClosed = null, anchorSynced = null;
 function captureScrollAnchor() {
   if (!state.tree) return null;
   const rect = treeEl.getBoundingClientRect();
@@ -320,6 +336,14 @@ function willDeleteRows(cap) {
 }
 function applyScrollAnchor(cap) {
   if (!cap) return;
+  // The renderInner pass already applied the contract synchronously for this exact
+  // render (spacer mounted, scrollTop pinned BEFORE the frame painted). All that is
+  // left is to keep it true after any later repaint of the settled state.
+  if (anchorSynced === cap) {
+    anchorSynced = null;
+    maintainGap();
+    return;
+  }
   const alive = new Set([...treeEl.querySelectorAll(".row")].map((r) => r.dataset.id));
   let delAbove = 0; // height of closed rows entirely above the viewport top
   let anyClosed = false;
@@ -344,23 +368,26 @@ function applyScrollAnchor(cap) {
     if (Math.abs(treeEl.scrollTop - target) > 0.5) treeEl.scrollTop = target;
     return;
   }
-  // A repaint that deleted nothing (a title update, the survivor's activation diff)
-  // must preserve the close contract: renderInner wiped the spacer with the rest of
-  // the DOM, the content is short again, and the browser CLAMPS scrollTop to the new
-  // bottom — that clamp IS the jump the user hates. Remount the spacer and put the
-  // viewport back. Releasing on a real user gesture must not confuse the two:
-  // a clamp always lands exactly at the maximum, so scrollTop below/above the clamp
-  // point can only be the user (wheel/keys release eagerly via listeners anyway;
-  // this also catches scrollbar drags, which fire no events on the element).
-  if (gapH != null) {
-    const maxTop = treeEl.scrollHeight - treeEl.clientHeight;
-    if (Math.abs(treeEl.scrollTop - gapTop) > 0.5) {
-      const clamped = gapTop > maxTop + 0.5 && Math.abs(treeEl.scrollTop - maxTop) <= 1.5;
-      if (!clamped) { removeCloseGap(); return; } // the user moved us: the contract is spent
-    }
-    mountCloseGap();
-    treeEl.scrollTop = gapTop;
+  // A repaint that deleted nothing (a title update, the survivor's activation diff):
+  // keep the close contract alive.
+  maintainGap();
+}
+// Re-assert the gap after repaints that changed nothing about the close. Render
+// wiped the spacer with the rest of the DOM, the content is short again, and the
+// browser CLAMPS scrollTop to the new bottom — that clamp IS the jump the user
+// hates, so remount and put the viewport back. A user gesture must not be fought:
+// a browser clamp always lands exactly at the maximum, so a scrollTop difference
+// that is NOT the clamp can only be the user (wheel/keys release eagerly through
+// listeners anyway; this also catches scrollbar drags, which fire no element events).
+function maintainGap() {
+  if (gapH == null) return;
+  const maxTop = treeEl.scrollHeight - treeEl.clientHeight;
+  if (Math.abs(treeEl.scrollTop - gapTop) > 0.5) {
+    const clamped = gapTop > maxTop + 0.5 && Math.abs(treeEl.scrollTop - maxTop) <= 1.5;
+    if (!clamped) { removeCloseGap(); return; } // the user moved us: the contract is spent
   }
+  mountCloseGap();
+  if (treeEl.scrollTop !== gapTop) treeEl.scrollTop = gapTop;
 }
 
 // ---------- the temporary bottom gap (#close-gap) ----------
@@ -398,13 +425,14 @@ treeEl.addEventListener("keydown", removeCloseGap);
 
 function renderNow() {
   const cap = captureScrollAnchor();
+  anchorCap = cap; anchorClosed = pendingClosed; pendingClosed = null;
   const t0 = performance.now();
   // a repaint that deletes rows is a CLOSE: the FR-803 anchor owns the viewport
   // (and FR-212 must not fight it — closing a tab activates the neighbour, whose
   // "scroll it into view" is exactly the jump the user is complaining about)
   state._closing = cap ? willDeleteRows(cap) : false;
   try {
-    renderInner(t0);
+    renderInner(t0, cap);
   } catch (e) {
     chk("renderErr:" + String(e && e.message || e).slice(0, 80));
     throw e;
@@ -420,8 +448,43 @@ function scheduleAnchorFix(cap) {
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => setTimeout(fix, 0));
   setTimeout(fix, 32); // hidden panels get no frames; still better than a mis-clamp
 }
-function renderInner(t0) {
-  treeEl.textContent = "";
+function renderInner(t0, cap) {
+  // FR-803 wave 7 (the "closing makes tabs twitch" regression): Chromium clamps
+  // scrollTop during the repaint — wiping #tree collapses scrollHeight, the scroll
+  // position goes illegal, the browser pulls it toward 0 inside the same frame and
+  // the rAF re-pin brakes one frame later: the visible jerk. Fix: size the bottom
+  // spacer BEFORE the wipe so the list is NEVER shorter than the viewport needs,
+  // re-mount it immediately after the wipe (pseudo-proof against mid-render layout
+  // reads), and only once the fresh rows exist trim it to its exact residual.
+  // Trimming keeps scrollHeight >= scrollTop + clientHeight by construction
+  // (gap = target + clientHeight - contentWithoutGap), so no clamp can fire at any
+  // point: rows above keep their pixels, rows below slide up, the missing bottom
+  // grows as a temporary gap — the user's contract, zero scroll events.
+  let closing = !!cap && state._closing;
+  let preTarget = null;
+  if (closing) {
+    const t = treeEl.scrollTop;
+    let delAbove = 0, deadH = 0;
+    for (const [id, g] of cap.geo) {
+      const n = Number(id);
+      if (!(Number.isInteger(n) && n >= 0) || state.tabs.has(n)) continue; // survivor
+      deadH += g.h;
+      if (g.top + g.h <= t + 0.5) delAbove += g.h; // entirely above the fold
+    }
+    preTarget = Math.max(0, t - delAbove);
+    gapTop = preTarget;
+    const oldGap = gapEl && treeEl.contains(gapEl) ? gapEl.offsetHeight : 0;
+    // worst case for the wipe window: every dead row disappears at once
+    const pad0 = Math.ceil(t + treeEl.clientHeight - (treeEl.scrollHeight - oldGap) + deadH);
+    if (pad0 > 0) gapH = pad0;
+  } else if (gapH != null && gapTop != null
+      && Math.abs(treeEl.scrollTop - gapTop) > 0.5) {
+    // not a close, and the viewport is not where the contract pins it: either the
+    // user moved (contract spent — release) or an outside clamp moved it (keep it)
+    const maxTop = treeEl.scrollHeight - treeEl.clientHeight;
+    if (Math.abs(treeEl.scrollTop - maxTop) > 1.5) { gapH = null; gapTop = null; if (gapEl) { gapEl.remove(); gapEl = null; } }
+  }
+treeEl.textContent = "";
   const frag = document.createDocumentFragment();
   const rows = visibleRows();
   for (const row of rows) {
@@ -526,16 +589,44 @@ function renderInner(t0) {
     initNewTabRow(nb);
     treeEl.appendChild(nb);
   }
+  if (gapH != null) mountCloseGap(); // spacer re-survives the wipe, padded size
+  // FR-803 wave 7: trim the spacer to its exact residual against the fresh rows.
+  // Pin the viewport FIRST (content is >= needed thanks to the pad, so writing
+  // scrollTop cannot clamp), then shrink the gap to exactly
+  // target + clientHeight - contentWithoutGap — the legal boundary, never below.
+  {
+    const anchorT = closing ? preTarget : gapTop;
+    if (anchorT != null && gapH != null) {
+      if (treeEl.scrollTop !== anchorT) treeEl.scrollTop = anchorT;
+      const withoutGap = treeEl.scrollHeight
+        - (gapEl && treeEl.contains(gapEl) ? gapEl.offsetHeight : 0);
+      const need = Math.ceil(anchorT + treeEl.clientHeight - withoutGap);
+      if (need > 0) { gapH = need; mountCloseGap(); }
+      else { gapH = null; gapTop = null; removeCloseGap(); }
+    }
+    if (closing) {
+      lastCloseAt = Date.now(); // FR-212 hold: closing must not yank the viewport
+      anchorSynced = cap;       // applyScrollAnchor: this render is done, only maintain
+    }
+  }
   updateEmptyState();
   // FR-212: auto-scroll to the active tab (if it scrolled out of view).
   // FR-803 override: while a close is settling (this repaint deletes rows, or one
   // happened in the last moment — activation of the survivor arrives as a SEPARATE
   // diff a tick later), the newly active neighbour must not pull the viewport.
-  if (state.settings.autoScrollToActive !== false && !state._closing && Date.now() - lastCloseAt > 1500) {
+  if (state.settings.autoScrollToActive !== false) {
     const act = treeEl.querySelector(".row.active");
     if (act) {
       const r = act.getBoundingClientRect(), tr = treeEl.getBoundingClientRect();
-      if (r.top < tr.top || r.bottom > tr.bottom) act.scrollIntoView({ block: "nearest" });
+      const out = r.top < tr.top || r.bottom > tr.bottom;
+      if (out && (state._closing || Date.now() - lastCloseAt <= 1500)) {
+        // FR-803 hold. Re-stamp on every declined attempt: under load the survivor's
+        // activation diff can arrive LATE (or in bursts), and a fixed window from the
+        // close itself expires while the survivor keeps trying — that expired-hold
+        // pull was the "tabs twitch after closing" regression. The hold now ends 1.5 s
+        // after the LAST close-related repaint, not the first.
+        lastCloseAt = Date.now();
+      } else if (out) act.scrollIntoView({ block: "nearest" });
     }
   }
   chk("render:rows=" + treeEl.querySelectorAll(".row").length +
@@ -754,7 +845,11 @@ treeEl.addEventListener("click", (e) => {
   const row = e.target.closest(".row"); if (!row) return;
   if (Date.now() < clickBlockUntil) return; // the click that ends a drag is not a click
   const id = Number(row.dataset.id);
-  if (e.target.classList.contains("twisty") && !e.target.classList.contains("blank")) {
+  // NOTE e.target.closest, not e.target.classList: SVG children (<path> inside the
+  // .close button) are event targets too and carry no class of the parent —
+  // classList.contains missed every real click on the X icon (live bug, 2026-12-17).
+  const twistyEl = e.target.closest ? e.target.closest(".twisty") : null;
+  if (twistyEl && !twistyEl.classList.contains("blank")) {
     const n = state.nodeById.get(id);
     if (n.kind === "pinned-virtual") { // synthetic: collapse state lives in the panel
       if (state.pinnedCollapsed.has(n.pinnedOwner)) state.pinnedCollapsed.delete(n.pinnedOwner);
@@ -765,8 +860,8 @@ treeEl.addEventListener("click", (e) => {
     cmd({ m: "ToggleCollapse", tabId: id, collapsed: !n.collapsed }).catch(() => {});
     return;
   }
-  if (e.target.classList.contains("close")) { closeFromList(id); return; }
-  if (e.target.classList.contains("pin")) { // FR-108: native pin — the tab joins the strip
+  if (e.target.closest && e.target.closest(".close")) { closeFromList(id); return; }
+  if (e.target.closest && e.target.closest(".pin")) { // FR-108: native pin — the tab joins the strip
     cmd({ m: "PinTab", tabId: id, pinned: !tabOf(id)?.pinned, windowId: state.windowId }).catch(() => {});
     return;
   }

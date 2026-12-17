@@ -1,0 +1,69 @@
+name: Release
+
+# Tag v* -> verify the tree -> GitHub Release with packages -> Chrome Web Store.
+#
+# Chrome Web Store publishing needs one-time secrets (Settings > Secrets):
+#   CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN, CWS_PUBLISHER_ID, CWS_EXT_ID
+# and the repo variable PUBLISH_CWS=true. The FIRST version of an item can only be
+# uploaded manually in the Developer Dashboard (the API cannot create items); once
+# it exists and was published once there, this workflow ships every later tag by
+# itself. Without the secrets/variable the store step is skipped and the GitHub
+# Release still lands.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install test tooling (jsdom)
+        run: npm install --no-audit --no-fund
+
+      - name: Tag matches the manifest version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VER=$(python3 -c "import json;print(json.load(open('dist-src/manifest.json'))['version'])")
+          if [ "$TAG" != "$VER" ]; then
+            echo "tag v$TAG but manifest says $VER"; exit 1
+          fi
+
+      - name: Regression gate (build + unit + jsdom + FR matrix)
+        run: bash scripts/regress.sh --quick
+
+      - name: Build packages
+        run: |
+          bash scripts/build.sh
+          bash scripts/make_package.sh
+          bash scripts/make_store_zip.sh
+
+      - name: GitHub Release with both zips
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            treetab-*.zip
+            treetab-*.zip.sha256
+            treetab-store-*.zip
+            treetab-store-*.zip.sha256
+          body_path: CHANGELOG.md
+
+      - name: Upload + publish to the Chrome Web Store
+        if: ${{ vars.PUBLISH_CWS == 'true' }}
+        env:
+          CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          EXT_ID: ${{ secrets.CWS_EXT_ID }}
+        run: bash scripts/cws_publish.sh treetab-store-*.zip

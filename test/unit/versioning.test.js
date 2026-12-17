@@ -32,7 +32,10 @@ test("FR-705: build.sh ships CHANGELOG.md into dist (the options page fetches it
     "the options page keeps the About/version/changelog elements");
 });
 
-test("FR-705: the git tag for the current version exists once HEAD is released (warn if ahead)", (t) => {
+test("FR-705: once v<version> is tagged, the tagged commit must ship exactly this manifest version", (t) => {
+  // The contract is about the RELEASE, not about HEAD: work committed after the tag
+  // must not keep mutating the same released version behind its back (bump first).
+  // Asserting "tag == HEAD" would brand every later commit a failure.
   let tags;
   try {
     tags = execFileSync("git", ["tag", "-l", `v${manifest.version}`], { cwd: ROOT, encoding: "utf8" }).trim();
@@ -40,7 +43,14 @@ test("FR-705: the git tag for the current version exists once HEAD is released (
     t.skip("git unavailable"); return;
   }
   if (!tags) { t.skip(`v${manifest.version} not tagged yet (tag at release time)`); return; }
-  const tagged = execFileSync("git", ["rev-list", "-n1", `v${manifest.version}`], { cwd: ROOT, encoding: "utf8" }).trim();
-  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim();
-  assert.equal(tagged, head, `v${manifest.version} must point at the commit that ships it`);
+  // the tag must be reachable from HEAD (released from this line of history)
+  let anc = 0;
+  try { execFileSync("git", ["merge-base", "--is-ancestor", `v${manifest.version}`, "HEAD"], { cwd: ROOT }); }
+  catch { anc = 1; }
+  assert.equal(anc, 0, `v${manifest.version} is not an ancestor of HEAD (tag moved / wrong branch)`);
+  // and nothing after the tag may change the manifest version
+  const diff = execFileSync("git", ["diff", `v${manifest.version}..HEAD`, "--", "dist-src/manifest.json"],
+    { cwd: ROOT, encoding: "utf8" });
+  assert.ok(!/[+-]\s*"version":/.test(diff),
+    `dist-src/manifest.json changed its version after v${manifest.version} was tagged — bump the version (and tag) instead`);
 });

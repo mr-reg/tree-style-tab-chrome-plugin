@@ -4,6 +4,27 @@ All notable changes to TreeTab are documented here.
 Versions follow SemVer; the build in `dist/` carries the same version as
 `dist-src/manifest.json` (guarded by `test/unit/versioning.test.js`).
 
+## [0.3.1] — 2026-12-17
+
+- Fixed the close button being completely dead on a real click: the row handler
+  read `e.target.classList` while a real pointer lands on the `<path>` inside the
+  SVG icon, so the close never fired (programmatic `.click()` tests could not see
+  it — the test now dispatches a real mouse event and proves the TAB dies via
+  `chrome.tabs.query`, not just a row repaint).
+- Fixed the closing-scroll regression ("tabs twitch") at its root: Chromium
+  clamps `scrollTop` synchronously the moment the render wipes the list, so the
+  old "fix it in the next frame" repair was always one frame late (clamp, then
+  brake = the visible jerk). The bottom gap is now padded BEFORE the repaint and
+  trimmed only after the new rows exist, which makes an illegal scroll position
+  impossible by construction — a close now produces zero scroll events, proven
+  by a live test at both ends of the list. The auto-scroll-to-active hold also
+  re-stamps on every declined pull, so a late survivor-activation diff can no
+  longer yank the viewport after the window expired.
+- Release automation: GitHub Actions `release.yml` (tag v* -> gates -> GitHub
+  Release with both zips -> Chrome Web Store upload+publish once secrets are
+  set), `scripts/cws_publish.sh`, `scripts/make_store_zip.sh`; the build now
+  strips developer hooks by default (`--dev` keeps them).
+
 ## [0.3.0] — 2026-12-16
 
 Two waves from daily driving (docs/UX-REVIEW.md waves 5-6):

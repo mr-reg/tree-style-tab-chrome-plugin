@@ -169,22 +169,23 @@ def test_notice_overlay_does_not_move_rows(h):
 
 
 def test_close_button_stays_reachable_with_a_scrollbar(h):
-    """User 2026-12-16: "when a scrollbar appears, hitting the close button is
-    impossible." Rows keep a right gutter and the tree reserves scrollbar space,
-    so a real pointer click on the visible X must work while the list scrolls."""
+    """User 2026-12-16/17: "when a scrollbar appears, hitting the close button is
+    impossible" — and after the icon made it visible, the REAL click stopped working
+    (the handler read e.target.classList while the pointer lands on the SVG <path>
+    inside the button). A JS .click() on the span hides that: it must be a real
+    mouse event at the button's coordinates, and the proof is the TAB dying —
+    rows can repaint for unrelated reasons, a tab cannot lie."""
     d = long_list(h, 14)
     d.execute_script("document.getElementById('tree').style.maxHeight='140px'")
     time.sleep(0.3)
     geo = d.execute_script("""
       const t = document.getElementById('tree');
-      const r = document.querySelector('.row');
-      const c = r.querySelector('.close');
+      const c = document.querySelector('.row .close');
       const cb = c.getBoundingClientRect(), tb = t.getBoundingClientRect();
       const cs = getComputedStyle(c);
       return { scrollable: t.scrollHeight > t.clientHeight + 4,
                opacity: parseFloat(cs.opacity),
-               closeRight: cb.right, treeRight: tb.right,
-               width: cb.width };""")
+               closeRight: cb.right, treeRight: tb.right, width: cb.width };""")
     assert geo["scrollable"], "the tree must actually scroll for this test"
     assert geo["opacity"] > 0.4, "close button invisible at rest: %s" % geo["opacity"]
     assert geo["width"] >= 16, "close button too small to hit"
@@ -192,18 +193,21 @@ def test_close_button_stays_reachable_with_a_scrollbar(h):
     assert geo["closeRight"] <= geo["treeRight"] - 12 + 1, (
         "close button (%s) is inside the scrollbar gutter (tree ends %s)"
         % (geo["closeRight"], geo["treeRight"]))
-    # pick the row the scroll put mid-viewport and click its button with a REAL mouse
+    # a mid-viewport TEST PAGE row (never the panel's own row: activating it moves focus)
     mid = d.execute_script("""
       const t = document.getElementById('tree');
-      const rows = [...t.querySelectorAll('.row')].filter(r => !r.classList.contains('hidden-filter')
-        && !r.classList.contains('orphan-row'));
+      const rows = [...t.querySelectorAll('.row')].filter(r =>
+        !r.classList.contains('hidden-filter') && !r.classList.contains('orphan-row')
+        && (r.querySelector('.label') || {}).textContent.toLowerCase().includes('alpha')
+        && r.querySelector('.close') && !r.querySelector('.close').hidden);
       const box = t.getBoundingClientRect();
       const y = box.top + box.height / 2;
-      let best = rows[0], bd = 1e9;
+      let best = null, bd = 1e9;
       for (const r of rows) { const d0 = Math.abs(r.getBoundingClientRect().top - y);
         if (d0 < bd) { bd = d0; best = r; } }
       return best ? best.dataset.id : null;""")
-    assert mid, "no rows to click"
+    assert mid, "no alpha row to click"
+    tabs0 = d.execute_async_script("const cb = arguments[0]; chrome.tabs.query({}, ts => cb(ts.length));")
     pt = d.execute_script("""
       const c = document.querySelector('[data-id="' + arguments[0] + '"] .close');
       const b = c.getBoundingClientRect();
@@ -218,10 +222,41 @@ def test_close_button_stays_reachable_with_a_scrollbar(h):
     for kind in ("mousePressed", "mouseReleased"):
         d.execute_cdp_cmd("Input.dispatchMouseEvent",
                           {"type": kind, "x": pt[0], "y": pt[1], "button": "left", "clickCount": 1})
-    time.sleep(0.7)
+    time.sleep(0.9)
+    tabs1 = d.execute_async_script("const cb = arguments[0]; chrome.tabs.query({}, ts => cb(ts.length));")
+    assert tabs1 == tabs0 - 1, (
+        f"real mouse click on the X did not close the tab: {tabs0} -> {tabs1} (row {mid})")
     gone = d.execute_script(
-        "var t = document.getElementById('tree');"
-        "return ![...t.querySelectorAll('.row')].some(function (r) { return r.dataset.id === String(arguments[0]); });",
-        mid)
-    assert gone, "row %s survived a real pointer click on its close button" % mid
-    print("OK: close button visible, clear of the scrollbar, clickable")
+        "return ![...document.getElementById('tree').querySelectorAll('.row')]"
+        ".some(function (r) { return r.dataset.id === String(arguments[0]); });", mid)
+    assert gone, "the tab died but its row is still painted"
+    print("OK: real mouse click on the visible X, clear of the scrollbar, closes the tab")
+
+
+def test_closing_near_the_bottom_never_twitches(h):
+    """User (v0.3.0 live): closing while scrolled "twitches" — a visible jerk.
+    That is the clamp-then-brake pattern: rows vanish, the browser clamps
+    scrollTop at paint, a frame later the fixer pulls it back. Contract: ZERO
+    scroll events during a close, scrollTop constant, missing bottom height
+    becomes the temporary gap."""
+    d = long_list(h, 16)
+    scroll_to_bottom(d)
+    d.execute_script("""
+      const t = document.getElementById('tree');
+      window.__moves = []; window.__before = t.scrollTop;
+      t.addEventListener('scroll', () => window.__moves.push(t.scrollTop), {passive: true});""")
+    victim = d.execute_script("""
+      const rows = [...document.querySelectorAll('#tree .row')].filter(r =>
+        !r.classList.contains('orphan-row') && !r.classList.contains('newtab-row')
+        && (r.querySelector('.label') || {}).textContent.toLowerCase().includes('alpha')
+        && r.querySelector('.close') && !r.querySelector('.close').hidden);
+      return rows.length ? rows[rows.length - 1].dataset.id : null;""")
+    assert victim, "no closable alpha row"
+    d.find_element(By.CSS_SELECTOR, f".row[data-id='{victim}'] .close").click()
+    time.sleep(0.9)  # several frames: a clamp-and-return would be long over
+    s = d.execute_script("""
+      const t = document.getElementById('tree');
+      return { moves: window.__moves, before: window.__before, st: t.scrollTop,
+               sh: t.scrollHeight, vh: t.clientHeight };""")
+    assert s["moves"] == [], f"scrollTop physically moved during close: {s['moves']}"
+    assert s["st"] == s["before"], f"scrollTop changed: {s['before']} -> {s['st']}"
