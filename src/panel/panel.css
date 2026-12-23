@@ -91,7 +91,11 @@ body.pointer-drag .row { cursor:grabbing; }
 .row.drop-into { box-shadow: inset 0 0 0 2px var(--accent); }
 #tree.drop-tail { box-shadow: inset 0 -3px 0 var(--accent); }
 .row.drop-line-before::before, .row.drop-line-after::after {
-  content:""; position:absolute; left:16px; right:6px; height:2px; background:var(--accent); }
+  /* FR-104 (user 2026-12-23): the line must show the LEVEL the tab will land on,
+     not float at one fixed x — an edge drop lands the tab as a SIBLING of the
+     target row, so it starts at that row's own indent. */
+  content:""; position:absolute; height:2px; background:var(--accent);
+  left:calc(var(--indent) * var(--depth, 0) + 4px); right:6px; }
 .row.drop-line-before::before { top:-1px; }
 .row.drop-line-after::after { bottom:-1px; }
 

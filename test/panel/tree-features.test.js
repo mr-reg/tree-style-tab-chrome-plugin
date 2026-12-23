@@ -146,6 +146,8 @@ test("FR-105: Close subtree from the menu closes the whole subtree", async () =>
     await dnd(h, 13, 10, { mode: "into" });
     await until(() => h.svc.store.get(13).parentId === 10, 1500, "kids");
     ctx(h, 10);
+    // FR-118 wave 8: a subtree with children always confirms (user: "Firefox asks")
+    h.win.confirm = () => true;
     await menuClick(h, /Close subtree/i);
     await until(() => !h.chrome.__tabs.has(11) && !h.chrome.__tabs.has(13), 2000, "children closed");
     assert.ok(h.chrome.__tabs.has(12) && h.chrome.__tabs.has(14), "unrelated tabs alive");
@@ -319,7 +321,8 @@ test("FR-114: a bulk close >= threshold asks for confirm and is cancelled", asyn
     ctx(h, 10);
     await menuClick(h, /Close subtree/i); // subtree = 2 tabs, threshold 2 -> it will ask
     await tick(120);
-    assert.ok(asked && /2/.test(asked), "confirm asked about 2 tabs, got: " + asked);
+    assert.ok(asked && /Close this tab and 1 tab opened from it/.test(asked),
+      "confirm must count the children it closes, got: " + asked);
     assert.ok(h.chrome.__tabs.has(10) && h.chrome.__tabs.has(11), "cancelled — nothing closed");
   } finally { h.cleanup(); }
 });

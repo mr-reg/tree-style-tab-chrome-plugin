@@ -4,6 +4,42 @@ All notable changes to TreeTab are documented here.
 Versions follow SemVer; the build in `dist/` carries the same version as
 `dist-src/manifest.json` (guarded by `test/unit/versioning.test.js`).
 
+## [0.3.2] — 2026-12-23
+
+- The "Tabs from X" row (children of a pinned tab) is no longer a dead end: it is
+  born FIRST in the list by a positional rule (no ordinal tricks — live Chromium
+  tab ids reach ~2.1e9 and beat any numeric anchor); its × follows the same rule
+  as a normal tab — expanded: closes only the row and its tabs take the BLOCK's
+  slot at the top of the list, in order, nothing dies; collapsed: confirms, then
+  closes the block; centre drop joins the block, edge drops place a tab at window
+  level right before/after it.
+- The drop line now starts at the target row's own indent: it shows the LEVEL the
+  tab will land on instead of always looking like "will become a child".
+- Dev-only interaction tracing in the browser console (`[treetab:dbg]`: row clicks,
+  menu picks, every bridge command, service lifecycle events). Compiled OUT of
+  release builds (build.sh hard-sets TT_DEBUG=false; make_store_zip.sh refuses a
+  dev dist). `bash scripts/build.sh --dev` keeps it for local debugging.
+- Closing a parent tab (X button, Ctrl+W, native strip) with EXPANDED children
+  re-parents them to the closing tab's own parent at the parent's own spot (the
+  children splice in as one ordered block, dense-renumbered; an earlier raw
+  "ordinal heritage" could tie with a sibling's ordinal after an FR-100 reindex
+  and interleave the block — user report 2026-12-23). Previously they were freed
+  to the window root and scattered across the top level. The explicit "Close
+  tabs opened from this one" still frees children deliberately.
+
+- Fixed the panel "always scrolling to the bottom" on long lists: the
+  auto-scroll-to-active rule (FR-212) fired on every repaint, so any unrelated
+  update (a tab move, a favicon, a title) dragged the viewport to the active
+  row — which is usually near the bottom. It now follows the active tab only
+  when the activation actually changed (Ctrl+Tab / click), never on a repaint.
+- Closing a subtree got Firefox-style safety, refined by the user: the × follows
+  VISIBILITY. With children expanded (visible) × closes only its own tab — the
+  children survive and re-parent to the grandparent, so cleaning a branch tab by
+  tab is never a risk. With children COLLAPSED the × closes a package the eye
+  cannot audit: it asks "This tab is collapsed with N tabs inside. Close them
+  all?" and only then destroys the tree. "Close subtree" from the menu (any
+  state) always asks with the exact count. Declining always closes nothing.
+
 ## [0.3.1] — 2026-12-17
 
 - Fixed the close button being completely dead on a real click: the row handler

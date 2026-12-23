@@ -38,6 +38,16 @@ EOF
 # reviews): the external trigger in sw.js + externally_connectable exist only for
 # scripts/sidebar_probe.py. Pass --dev to keep them (build a local debug dist).
 if [[ "${1:-}" != "--dev" ]]; then
+  # click/command tracing is dev-console-only: hard-compile TT_DEBUG=false so
+  # release bytes do zero work per event and log nothing (user rule 2026-12-18)
+  python3 - "$out/shared/debug.js" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s2 = s.replace("export const TT_DEBUG = true;", "export const TT_DEBUG = false;")
+assert "export const TT_DEBUG = false;" in s2, "TT_DEBUG flag vanished from debug.js — update build.sh"
+open(p, "w").write(s2)
+EOF
   python3 - "$out/bg/sw.js" <<'EOF'
 import re, sys
 p = sys.argv[1]

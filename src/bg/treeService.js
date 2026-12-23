@@ -2,6 +2,7 @@
 // The only writer of TreeStore; knows the chrome API; proxies panel actions;
 // mirrors order into native tabs (D1) and softly recovers after a restart (D3).
 import { TreeStore } from "../core/store.js";
+import { dbg } from "../shared/debug.js";
 import { planClose, planSuccessor, closeImpact } from "../core/policies.js";
 import { computeMovePlan, EchoLedger } from "../core/order.js";
 import { snapshotFromStore, rebuildStore } from "../core/recovery.js";
@@ -190,6 +191,7 @@ export class TreeService {
 
   _onCreated(t) {
     if (!t || t.windowId == null) return;
+    dbg("svc:created", { id: t.id, opener: t.openerTabId, index: t.index, win: t.windowId });
     this.live.onCreated(t);
     let parentId = null;
     const internal = /\/panel\/(group-tab|newtab-action)\.html/.test(t.url || "");
@@ -216,11 +218,14 @@ export class TreeService {
 
   async _onRemoved(id, info) {
     const node = this.store.get(id);
+    dbg("svc:removed", { id, kids: node ? this.store.childrenOf(id).length : 0, parent: node?.parentId });
     const win = node ? node.windowId : (info && info.windowId);
     this.live.onRemoved(id);
     if (node) {
-      const plan = planClose(this.store, [id], "liberate"); // the tab itself died — children are freed
-      this.store.remove(id, "liberate");
+      // FR-118 wave 8: children follow the CLOSED tab's policy even when the
+      // browser itself closed it (Ctrl+W / native strip): re-parent to the
+      // grandparent in place, never scatter the branch to the window root.
+      this.store.remove(id, "reparent");
       this._touchStore([{ op: "remove", id, windowId: win }], win);
       this._pruneEmptyGroups(win);
     }
@@ -243,6 +248,7 @@ export class TreeService {
   }
 
   _onMoved(id, info) {
+    dbg("svc:moved", { id, index: info?.index, win: info?.windowId, mirroring: this._mirrorBusy > 0 });
     this.live.onMoved(id, info);
     if (this._mirrorBusy > 0) return; // events inside our own bulk-move (D9)
     const movedNode = this.store.get(id);
@@ -396,6 +402,7 @@ export class TreeService {
       case "CollapseAllButAncestorsOf": return this.cmdCollapseAllBut(msg);
       case "ExpandAll": return this.cmdExpandAll(msg);
       case "CloseTree": return this.cmdCloseTree(msg);
+      case "CloseDescendants": return this.cmdCloseDescendants(msg);
       case "CloseTab": return this.cmdCloseTab(msg);
       case "Activate": return this.api.tabs.update(msg.tabId, { active: true });
       case "NewTab": return this.cmdNewTab(msg);
@@ -553,6 +560,33 @@ export class TreeService {
     return { closed: plan.closeTabIds.length };
   }
 
+  async cmdCloseDescendants({ tabId, confirmed = false }) {
+    // FR-108 (user 2026-12-23): the × on the synthetic "Tabs from X" row. The
+    // blast radius is the subtree of the pinned tab; the pinned tab itself
+    // stays pinned — its icon in the strip is not a tree row and not a target.
+    const node = this.store.get(tabId); if (!node) return null;
+    const kids = this.store.childrenOf(tabId);
+    const doomed = [];
+    for (const k of kids) doomed.push(k, ...this.store.descendants(k));
+    if (!doomed.length) return { closed: 0 };
+    const thr = this.settings.closeConfirmThreshold ?? 15;
+    if (!confirmed && thr > 0 && doomed.length >= thr)
+      return { needConfirm: true, impact: doomed.length };
+    const win = this.live.listForWindow(node.windowId);
+    const activeWasDoomed = win.some((t) => t.active && doomed.includes(t.id));
+    this._recordDead(doomed);
+    this._pushUndo("Close tabs from pinned", doomed.map((id) => {
+      const n = this.store.get(id);
+      return { parentId: n.parentId, tabId: id, windowId: n.windowId, ordinal: n.ordinal };
+    }));
+    await this.api.tabs.remove(doomed.filter((id) => this.live.tabs.has(id)));
+    for (const k of kids) this.store.remove(k, "cascade");
+    this._emitWindow(node.windowId);
+    if (activeWasDoomed && this.live.tabs.has(tabId))
+      await this.api.tabs.update(tabId, { active: true }).catch(() => {});
+    return { closed: doomed.length };
+  }
+
   async cmdCloseTab({ tabId }) {
     const node = this.store.get(tabId);
     if (node?.kind === "group") return this.cmdRemoveGroup(tabId);
@@ -562,7 +596,12 @@ export class TreeService {
     this._recordDead([tabId, ...this.store.descendants(tabId)]);
     this._pushUndo("Close tab", [{ parentId: node.parentId, tabId, windowId: node.windowId, ordinal: node.ordinal }]);
     await this.api.tabs.remove(tabId);
-    this.store.remove(tabId, "liberate", { title: node.title });
+    dbg("svc:CloseTab", { tabId, kids: this.store.childrenOf(tabId).length, parent: node.parentId });
+    // FR-118 wave 8: a PLAIN close re-parents children to the closing tab's own
+    // parent (grandparent), keeping the spot — NOT to the window root, which
+    // scattered a whole branch across the top level (user 2026-12-17). The
+    // explicit "Close tabs opened from this one" (CloseTree/liberate) still frees.
+    this.store.remove(tabId, "reparent", { title: node.title });
     this._emitWindow(node.windowId);
     this._pruneEmptyGroups(node.windowId); // FR-109
     if (successor != null && this.live.tabs.has(successor)) await this.api.tabs.update(successor, { active: true });
@@ -642,7 +681,7 @@ export class TreeService {
     return best;
   }
 
-  async cmdMoveTab({ tabId, parentId, refTabId, before, windowId }) {
+  async cmdMoveTab({ tabId, parentId, refTabId, before, windowId, ordinal }) {
     // 1) the tree — source of truth. parentId is sent by every caller (panel/selfcheck);
     // an explicit null means "to the root level" even together with refTabId —
     // that is how "drag a child onto a root row's edge / move out of the parent" arrives.
@@ -653,7 +692,13 @@ export class TreeService {
     }
     const node = this.store.get(tabId);
     // 2) position among siblings
-    if (refTabId != null) {
+    if (ordinal != null && refTabId == null) {
+      // FR-108 (user 2026-12-23): an explicit ordinal lands the tab between two
+      // rows that are neighbors in the VIEW only (e.g. right above the synthetic
+      // "Tabs from X" block, which is not a tab) — no ref tab exists to split on.
+      node.ordinal = ordinal;
+      this.store.seq++;
+    } else if (refTabId != null) {
       const sibs = this.store.childrenOf(node.parentId).filter((x) => x !== tabId);
       const ri = sibs.indexOf(refTabId);
       const pos = ri < 0 ? sibs.length : (before ? ri : ri + 1);

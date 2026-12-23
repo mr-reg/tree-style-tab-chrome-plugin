@@ -3,6 +3,8 @@
 import { TreeService } from "./treeService.js";
 import { PORT_NAME } from "../shared/protocol.js";
 import { STR } from "../strings/en.js";
+import { dbg } from "../shared/debug.js";
+dbg("sw:BOOT", "service worker started from CURRENT dist — if you see old behavior but no BOOT line in this console, chrome://extensions -> TreeTab -> 'service worker' opens a CACHED inspector, reload the extension first");
 
 // FR-211: ring log buffer for the debug screen (last 200 entries)
 const LOG_RING = [];
@@ -77,13 +79,17 @@ chrome.runtime.onConnect.addListener((port) => {
   };
 
   port.onMessage.addListener(async (msg) => {
+    const t0 = Date.now();
     try {
       await svc.ready();
       if (msg.m === "Hello") { await attach(msg); return; }
+      dbg("sw:cmd", msg.m);
       const data = await svc.handle(msg);
+      dbg("sw:ok", msg.m, (Date.now() - t0) + "ms");
       trySend(port, { m: "Result", id: msg.id, ok: true, data });
     } catch (e) {
       ctx.log("cmd failed", msg?.m, e);
+      dbg("sw:ERR", msg.m, String(e && e.message || e));
       trySend(port, { m: "Result", id: msg?.id, ok: false, error: String(e && e.message || e) });
     }
   });
@@ -142,7 +148,22 @@ if (chrome.contextMenus) {
         case "expandAll": svc.cmdExpandAll({ windowId: tab.windowId }); break;
         case "detach": await svc.cmdDetachTab({ tabId: tab.id }); break;
         case "dup": await svc.cmdDuplicateTree({ tabId: tab.id }); break;
-        case "closeTree": await svc.cmdCloseTree({ tabId: tab.id, mode: "cascade" }); break;
+        case "closeTree": {
+          // FR-118 wave 8: the browser tab menu has no window of its own to ask
+          // "really close N tabs?" — route the question through the panel when one
+          // is open (same Firefox-style confirm as the row menu). With no panel
+          // attached the service-side gate below the threshold keeps the old direct
+          // close; only deliberate hotkey paths pass confirmed:true.
+          const node = svc.store.get(tab.id);
+          const kids = node ? svc.store.descendants(tab.id).filter((d) => svc.store.get(d).kind === "tab").length : 0;
+          const set = ports.get(tab.windowId);
+          if (kids > 0 && set && set.size) {
+            for (const p of set) trySend(p, { m: "ConfirmCloseTree", tabId: tab.id, kids });
+          } else {
+            await svc.cmdCloseTree({ tabId: tab.id, mode: "cascade" });
+          }
+          break;
+        }
       }
     } catch (e) { ctx.log("menu cmd failed", e); }
   });

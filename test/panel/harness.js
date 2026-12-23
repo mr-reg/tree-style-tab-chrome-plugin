@@ -233,6 +233,9 @@ export async function makePanel(seed = async () => {}, opts = {}) {
   return {
     win, doc, $, $$, rows, rowOf, svc, chrome, clip,
     requests, requestsOf, treeEl, injectErrors: () => err, broadcast, fresh, clickPart,
+    // deliver an arbitrary backend message (e.g. {m:"ConfirmCloseTree",...}) to the
+    // panel exactly like a port message would
+    sendToPanel(msg) { for (const port of livePorts) port.onMessage._l.forEach((f) => f(msg)); },
     setConnectHook(fn) { connectHook = fn; },
     killPort() { for (const port of livePorts) { livePorts.delete(port); port.onDisconnect._l.forEach((f) => f()); } },
     cleanup() { dom.window.close(); },

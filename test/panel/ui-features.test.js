@@ -190,15 +190,17 @@ test("FR-212: auto-scroll to the active tab (scrollIntoView when it leaves the v
   try {
     let scrolled = 0;
     h.win.HTMLElement.prototype.scrollIntoView = function () { if (this.classList.contains("row")) scrolled++; };
-    // re-render with a different active tab
+    // make the viewport tiny: the row rect (~70..90) is always out of view
+    h.treeEl.getBoundingClientRect = () => ({ top: 0, bottom: 10, height: 10, left: 0, right: 100, width: 100 });
+    // FR-212 wave 8: the follow fires on an ACTIVATION CHANGE only — a repaint
+    // with the same active tab must not move the viewport (the "scrolls to the
+    // bottom by itself" yank the user reported on long lists)
+    h.broadcast();
+    await tick(80);
+    assert.equal(scrolled, 0, "repaint with unchanged activation must not scroll");
     await h.chrome.__fire("tabs.activated", { tabId: 13, windowId: 1 });
     await until(() => h.rowOf(13).classList.contains("active"), 1500, "active moved");
-    // every rect is zero -> top===bottom, so the out-of-viewport condition is false; just check: no throw, class present
-    assert.ok(true);
-    // force it out of view: the row rect is ~ (70..90), the tree is smaller
-    h.treeEl.getBoundingClientRect = () => ({ top: 0, bottom: 10, height: 10, left: 0, right: 100, width: 100 });
-    h.broadcast(); // re-render
-    await until(() => scrolled > 0, 1500, "scrollIntoView called for active out of view");
+    assert.ok(scrolled > 0, "switching to an out-of-view tab must scroll it into view");
   } finally { h.cleanup(); }
 });
 

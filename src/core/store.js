@@ -169,6 +169,9 @@ export class TreeStore {
    * Remove a node. Children follow a policy (core/policies.js calls this with a ready plan):
    *   mode='cascade'  — remove all descendants too (returns ids to delete from the browser)
    *   mode='liberate' — children become roots (ordinal heritage is preserved)
+   *   mode='reparent' — children join the node's OWN parent, in the node's place
+   *                     (plain close of a parent: nothing is hidden, nothing is
+   *                     scattered to the window level — user decision 2026-12-17)
    *   mode='promote'  — the first child takes the node's place, the rest become children of the new
    *                     parent (TST promote-first); the remaining ones are freed
    */
@@ -193,6 +196,19 @@ export class TreeStore {
       reparented.push(first);
       promoted = first;
       for (const r of rest) { this.nodes.get(r).parentId = null; reparented.push(r); }
+    } else if (mode === "reparent") { // plain close: children take the node's place
+      const newParent = parentOf ?? null;
+      // splice: surviving siblings, kids as one block at the closed node's slot
+      const sibsAll = this.childrenOf(newParent); // still contains the closed node
+      const idx = sibsAll.indexOf(id);
+      const order = idx < 0
+        ? [...sibsAll.filter((x) => x !== id), ...kids]
+        : [...sibsAll.slice(0, idx), ...kids, ...sibsAll.slice(idx + 1)];
+      for (const k of kids) { this.nodes.get(k).parentId = newParent; reparented.push(k); }
+      // dense renumber over the spliced order: raw inherited ordinals can tie
+      // with a sibling's (kids get reindexed by native index on open, FR-100),
+      // and ties scramble the block (user report 2026-12-23: "random order")
+      order.forEach((x, i) => { const nx = this.nodes.get(x); if (nx) nx.ordinal = (i + 1) * 10; });
     } else { // liberate (+ promote with no children == liberate)
       for (const k of kids) { this.nodes.get(k).parentId = null; reparented.push(k); }
     }

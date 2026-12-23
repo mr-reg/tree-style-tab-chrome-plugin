@@ -21,6 +21,26 @@ test("ordinal sorts siblings", () => {
   assert.deepEqual(s.childrenOf(1), [3, 2]);
 });
 
+// FR-118 fix 2026-12-23 (user: "children landed in random order"): raw inherited
+// ordinals can tie with surviving siblings (kids get FR-100 reindexed by native
+// index), and ties used to scramble the block. Splice must be positional.
+test("remove/reparent: kids splice in as an ordered block over ordinal ties", () => {
+  const s = new TreeStore();
+  T(s, 100); T(s, 101, 100, 1, 2); T(s, 102, 100, 1, 3);
+  T(s, 103, 100, 1, 20); T(s, 104, 100, 1, 30);
+  T(s, 201, 102, 1, 10); T(s, 202, 102, 1, 20); T(s, 203, 102, 1, 30); // tied with B/C
+  s.remove(102, "reparent");
+  assert.deepEqual(s.childrenOf(100), [101, 201, 202, 203, 103, 104]);
+});
+
+test("remove/reparent: closing a ROOT frees kids in order before the other roots", () => {
+  const s = new TreeStore();
+  T(s, 1, null, 1, 10); T(s, 2, null, 1, 20);
+  T(s, 11, 1, 1, 11); T(s, 12, 1, 1, 12);
+  s.remove(1, "reparent");
+  assert.deepEqual(s.roots(), [11, 12, 2]);
+});
+
 test("reparent: cycles are forbidden", () => {
   const s = new TreeStore();
   T(s, 1); T(s, 2, 1); T(s, 3, 2);

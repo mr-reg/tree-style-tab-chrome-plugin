@@ -17,10 +17,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const SRC = resolve(HERE, "../../src");
 export const ROOT = resolve(HERE, "../..");
 
-export const BACKEND = ["shared/protocol.js", "shared/config.js", "core/ids.js", "core/store.js",
+export const BACKEND = ["shared/protocol.js", "shared/config.js", "shared/debug.js", "core/ids.js", "core/store.js",
   "core/policies.js", "core/order.js", "core/recovery.js", "core/auto.js", "strings/en.js",
   "bg/liveTabs.js", "bg/treeService.js"];
-export const PANEL = ["shared/protocol.js", "shared/bridge.js", "strings/en.js", "panel/app.js"];
+export const PANEL = ["shared/protocol.js", "shared/bridge.js", "shared/debug.js", "strings/en.js", "panel/app.js"];
 export const GROUP_TAB = ["shared/protocol.js", "shared/bridge.js", "panel/group-tab.js"];
 export const OPTIONS = ["shared/config.js", "options/options.js"];
 export const SW = [...BACKEND, "bg/sw.js"];

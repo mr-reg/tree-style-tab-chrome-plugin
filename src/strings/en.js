@@ -51,6 +51,8 @@ export const STR = {
   pinTabHint: "Pins the tab in the browser (Firefox-style): it leaves the tree and joins the pinned strip on top.",
   pinnedChildren: (title) => `Tabs from ${title || "pinned tab"}`,
   pinnedChildrenHint: "Tabs opened from a pinned tab live here (a pinned tab itself lives in the icon strip).",
+  closePinnedChildren: "Close this row — tabs from this pinned tab move to the window level (a collapsed row asks first)",
+  closePinnedChildrenCount: (n) => `Close ${n} tab${n === 1 ? "" : "s"} opened from this pinned tab? The pinned tab itself stays.`,
   pinnedStripLabel: "Pinned tabs",
   pinnedStripHint: "Click to switch · middle-click to close · right-click for more · drag onto a row to re-parent",
   reloadTab: "Reload tab",

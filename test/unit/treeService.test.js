@@ -218,3 +218,30 @@ test("settings: setSetting persists to sync and reaches the snapshot", async () 
   assert.equal(svc.snapshot(1).settings.showFavicons, false);
   assert.equal(api.storage.sync._d["settings.v1"].showFavicons, false);
 });
+
+test("FR-118 wave 8: plain close re-parents children to the grandparent IN PLACE (user: no scattering to root)", async () => {
+  const api = fakeChrome();
+  const svc = await makeService(api);
+  // tree: 1 -> [2 -> [20, 21, 22]], 3 root
+  svc.store.reparent(2, 1);
+  svc.store.addTab(20, { parentId: 2, windowId: 1, ordinal: 20 });
+  svc.store.addTab(21, { parentId: 2, windowId: 1, ordinal: 21 });
+  svc.store.addTab(22, { parentId: 2, windowId: 1, ordinal: 22 });
+  api.__tabs.set(20, { id: 20, windowId: 1, index: 10, url: "https://x/20" });
+  api.__tabs.set(21, { id: 21, windowId: 1, index: 11, url: "https://x/21" });
+  api.__tabs.set(22, { id: 22, windowId: 1, index: 12, url: "https://x/22" });
+  await svc.cmdCloseTab({ tabId: 20 }); // close a CHILD tab (its parent survives)
+  // close the PARENT: children must land under 1, at 2's spot — not at the root
+  await svc.cmdCloseTab({ tabId: 2 });
+  assert.equal(svc.store.get(21).parentId, 1, "child joins the grandparent");
+  assert.equal(svc.store.get(22).parentId, 1, "child joins the grandparent");
+  // dense splice renumber (fix 2026-12-23: inherited ordinals could TIE with a
+  // sibling's after an FR-100 reindex and scramble the block) — assert the ORDER
+  const kidsOf1 = svc.store.childrenOf(1);
+  assert.deepEqual(kidsOf1, [21, 22], "children keep their place among the siblings");
+  assert.ok(svc.store.get(21).ordinal < svc.store.get(22).ordinal, "child order preserved");
+  // and the explicit liberate command still frees to the root (unchanged contract)
+  const r = await svc.cmdCloseTree({ tabId: 1, mode: "liberate" });
+  assert.ok(r.closed >= 1);
+  assert.equal(svc.store.get(21).parentId, null, "CloseTree/liberate still frees");
+});

@@ -206,7 +206,7 @@ def test_pinned_parent_gets_a_synthetic_children_row(h):
 
     # the view regroups: synthetic 'Tabs from Bravo Page' row heads the tree, the
     # new tab renders under it; the real store still says: parent = bravo
-    vid = -1000000 - int(bravo_id)
+    vid = -2000000 - int(bravo_id)
     WebDriverWait(d, W).until(lambda dd: dd.execute_script(
         "const r = document.querySelector('#tree .row[data-id=\"%s\"]');"
         "return !!r && /Tabs from Bravo/i.test(r.textContent);" % vid),

@@ -1,6 +1,7 @@
 // panel/app.js — tree renderer + interactivity (FR-100/101/102/109/202/300/301/208/210).
 // The panel is a "thin client": no chrome.* except runtime.connect; everything goes through the bridge.
 import { createBridge, PORT_NAME } from "../shared/bridge.js";
+import { dbg, TT_DEBUG } from "../shared/debug.js";
 import { STR } from "../strings/en.js";
 
 const SELFCHK = typeof location !== "undefined" &&
@@ -31,6 +32,7 @@ const state = {
   childMap: new Map(),
   pinnedVirtual: new Set(), // FR-108: synthetic parent ids for pinned tabs' children
   pinnedCollapsed: new Set(), // FR-108: owners (pinned tab ids) whose virtual row is collapsed
+  pinnedBefore: new Map(), // FR-108 (user 2026-12-23): owner id -> ids the user placed ABOVE the block
 };
 
 // ---------- bridge ----------
@@ -76,7 +78,13 @@ function keepAlivePing(retry) {
 window.__ttKeepAlive = keepAlivePing; // test hook
 window.__ttBridge = bridge;          // test hook: watchdog scenarios
 
-function cmd(msg) { return bridge.request({ ...msg, id: ++reqId }); }
+function cmd(msg) {
+  if (TT_DEBUG) dbg("cmd→", msg.m, JSON.stringify(msg, (k, v) => (k === "json" || k === "url" || k === "ids" ? undefined : v)).slice(0, 160));
+  return bridge.request({ ...msg, id: ++reqId }).then((r) => {
+    if (TT_DEBUG) dbg("cmd←", msg.m, "ok");
+    return r;
+  }, (e) => { if (TT_DEBUG) dbg("cmd✗", msg.m, String(e && e.message || e)); throw e; });
+}
 
 function onBridgeMessage(msg) {
   switch (msg.m) {
@@ -123,6 +131,15 @@ function onBridgeMessage(msg) {
       }
       fullRender();
       break;
+    case "ConfirmCloseTree": {
+      // FR-118 wave 8: the browser tab's native menu asked us to confirm a subtree
+      // close (a service worker has no window to ask in). Same question as the row
+      // menu; declining answers nothing — the branch stays.
+      const kids = msg.kids | 0;
+      if (window.confirm(`Close this tab and ${kids} tab${kids === 1 ? "" : "s"} opened from it?`))
+        cmd({ m: "CloseTree", tabId: msg.tabId, mode: "cascade", confirmed: true });
+      break;
+    }
     case "Notification":
       // FR-802: only the recovery kind (the tree lost something = catastrophe) may
       // take the notice; routine notifications (tab closed etc.) are not shown.
@@ -165,7 +182,9 @@ function rebuild() {
   // strip. Its children (whole subtrees) move under one synthetic parent
   // ("Tabs from X"), so tabs opened from a pinned tab never dangle. The pinned
   // tab itself stays an orphan: the strip icon is its only representation.
-  // Synthetic ids live below -1_000_000, clear of tab-group ids (gid uses -10^6).
+  // FR-108 (user 2026-12-23): ids live below -2_000_000. The old base of
+  // -1_000_000 was NOT free: group nodes use -(counter)-10^6, so a synthetic
+  // row could equal group #tabId and the panel treated one as the other.
   state.pinnedVirtual = new Set();
   state.rowsSkip = new Set();
   for (const t of state.tabs.values()) {
@@ -173,7 +192,7 @@ function rebuild() {
     const P = state.nodeById.get(t.id);
     if (!P || P.kind !== "tab") continue;
     state.rowsSkip.add(t.id);
-    const vid = -1000000 - t.id;
+    const vid = -2000000 - t.id;
     const kids = state.childMap.get(t.id) || [];
     if (!kids.length) { // FF behaviour: a pinned tab without children is just the strip
       // icon — no synthetic row, and no orphan branch. Hanging P under its (hidden,
@@ -189,7 +208,11 @@ function rebuild() {
       continue;
     }
     if (!state.nodeById.has(vid)) {
-      const vnode = { id: vid, kind: "pinned-virtual", parentId: null, ordinal: P.ordinal ?? 0, pinnedOwner: t.id, collapsed: false };
+      // FR-108 (user 2026-12-23, third pass): the block is born FIRST in the list.
+      // Its slot is a RULE in visibleRows (blocks first, then the rest), never an
+      // ordinal trick: Chromium tab ids reach ~2.1e9 on this browser, so the old
+      // `-1e8 + tabId` anchor was a POSITIVE huge number and the block sorted LAST.
+      const vnode = { id: vid, kind: "pinned-virtual", parentId: null, ordinal: 0, pinnedOwner: t.id, collapsed: false };
       state.nodeById.set(vid, vnode); // view-side only: never pushed into state.tree
       (state.childMap.get(null) || state.childMap.set(null, []).get(null)).push(vid);
       state.pinnedVirtual.add(vid);
@@ -230,11 +253,25 @@ function visibleRows() {
     if ((!collapsed || state.filter) && !truncated)
       for (const c of state.childMap.get(id) || []) walk(c, depth + 1, [...ancestors, id]);
   };
-  // FR-108 (FF-style): rows of the children of pinned tabs (under their synthetic
-  // parent) come first, then the regular roots. Pinned tabs themselves have no row.
+  // FR-108 (user 2026-12-23): "Tabs from X" blocks render FIRST, then the real
+  // roots — a positional RULE, never an ordinal trick: Chromium tab ids here
+  // reach ~2.1e9, so every numeric anchor collides with real ordinals (the old
+  // `-1e8 + tabId` anchor turned POSITIVE and the block sank to the very end —
+  // the user's "appeared at the end"). Tabs the user explicitly dropped above a
+  // block are pinned before it (pinnedBefore); everything else keeps ordinal order.
   const roots = state.childMap.get(null) || [];
-  const isVirtual = (id) => state.pinnedVirtual.has(id);
-  for (const r of [...roots.filter(isVirtual), ...roots.filter((x) => !isVirtual(x))]) walk(r, 0, []);
+  const blocks = roots.filter((id) => state.pinnedVirtual.has(id));
+  const rest = new Set(roots.filter((id) => !state.pinnedVirtual.has(id)));
+  const order = [];
+  for (const vid of blocks) {
+    const owner = state.nodeById.get(vid)?.pinnedOwner;
+    for (const t of [...(state.pinnedBefore.get(owner) || [])].filter((x) => rest.has(x))) {
+      order.push(t); rest.delete(t);
+    }
+    order.push(vid);
+  }
+  for (const r of roots) if (rest.has(r)) order.push(r);
+  for (const r of order) walk(r, 0, []);
   return out;
 }
 const tabOf = (id) => state.tabs.get(id);
@@ -562,11 +599,15 @@ treeEl.textContent = "";
     // treasure hunt, and the policy about children stays in the tooltip.
     closeBtn.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">'
       + '<path d="M4.6 4.6 11.4 11.4 M11.4 4.6 4.6 11.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
-    if (n.kind === "pinned-virtual") closeBtn.hidden = true; // a synthetic row closes nothing
-    {
+    if (n.kind === "pinned-virtual") {
+      // FR-108 (user 2026-12-23): the row used to have NO close at all — not an
+      // X, not a menu — so a finished "Tabs from X" block could never be closed
+      // from the tree. The X closes the block (the pinned tab itself survives).
+      closeBtn.title = STR.closePinnedChildren;
+    } else {
       const kidsN = countDescendantTabs(n.id); // review: what happens to children is visible BEFORE the click
       closeBtn.title = kidsN === 0 ? "Close"
-        : `Close tab — ${kidsN} descendant tab${kidsN === 1 ? "" : "s"} stay open (re-parented up). Right-click → Close tree to close them too`;
+        : `Close tab — ${kidsN} descendant tab${kidsN === 1 ? "" : "s"} stay open (re-parented up). Collapse this branch first and the X closes the whole tree`;
     }
     badges.appendChild(closeBtn);
     el.appendChild(badges);
@@ -615,8 +656,17 @@ treeEl.textContent = "";
   // happened in the last moment — activation of the survivor arrives as a SEPARATE
   // diff a tick later), the newly active neighbour must not pull the viewport.
   if (state.settings.autoScrollToActive !== false) {
+    // FR-212 wave 8 (user: "a long list always scrolls to the bottom"): following
+    // the active row on EVERY repaint is a yank — with the active tab near the
+    // bottom (the usual freshly-opened state), any unrelated diff (tab move,
+    // favicon, title) drags the viewport away from wherever the user was reading.
+    // The feature is "when YOU switch tabs, show me the switch": track the active
+    // id and follow ONLY on a real activation change.
     const act = treeEl.querySelector(".row.active");
-    if (act) {
+    const actId = act ? act.dataset.id : null;
+    const changed = state._activeRowId !== actId;
+    state._activeRowId = actId;
+    if (act && changed) {
       const r = act.getBoundingClientRect(), tr = treeEl.getBoundingClientRect();
       const out = r.top < tr.top || r.bottom > tr.bottom;
       if (out && (state._closing || Date.now() - lastCloseAt <= 1500)) {
@@ -721,7 +771,7 @@ function openPinnedContextMenu(id, x, y) {
     const el = document.createElement("div");
     el.className = "item" + (it.danger ? " danger" : "");
     el.textContent = it.label;
-    el.onclick = () => { closeContextMenu(); it.run(); };
+    el.onclick = () => { if (TT_DEBUG) dbg("menu:", JSON.stringify(it.label)); closeContextMenu(); it.run(); };
     ctxEl.appendChild(el);
   }
   ctxEl.hidden = false;
@@ -843,7 +893,11 @@ $("#notice-undo").onclick = () => { cmd({ m: "UndoClose", count: 1 }).catch(() =
 let clickTimer = null;
 treeEl.addEventListener("click", (e) => {
   const row = e.target.closest(".row"); if (!row) return;
-  if (Date.now() < clickBlockUntil) return; // the click that ends a drag is not a click
+  const dbgHit = e.target.closest(".close") ? "close" : e.target.closest(".twisty") ? "twisty"
+    : e.target.closest(".pin") ? "pin" : "body";
+  if (TT_DEBUG) dbg("click", dbgHit, "row=" + row.dataset.id,
+    (e.ctrlKey ? "ctrl" : "") + (e.shiftKey ? "shift" : "") + (e.metaKey ? "meta" : ""), "dbl=" + !!clickTimer);
+  if (Date.now() < clickBlockUntil) { if (TT_DEBUG) dbg("click suppressed: drag-block"); return; } // the click that ends a drag is not a click
   const id = Number(row.dataset.id);
   // NOTE e.target.closest, not e.target.classList: SVG children (<path> inside the
   // .close button) are event targets too and carry no class of the parent —
@@ -877,6 +931,7 @@ treeEl.addEventListener("auxclick", (e) => {
   if (e.button !== 1) return;
   const row = e.target.closest(".row"); if (!row) return;
   e.preventDefault();
+  if (TT_DEBUG) dbg("middle-click", "row=" + row.dataset.id);
   closeFromList(Number(row.dataset.id));
 });
 treeEl.addEventListener("contextmenu", (e) => {
@@ -889,11 +944,85 @@ treeEl.addEventListener("contextmenu", (e) => {
 });
 
 async function closeFromList(id) {
+  // FR-108 (user 2026-12-23): the synthetic "Tabs from X" row — its × closes the
+  // block of tabs opened from the pinned tab; the pinned tab itself stays (it is
+  // the strip icon, not a row). Undo-able, count confirmed.
+  const vnode = state.nodeById.get(id);
+  if (vnode && vnode.kind === "pinned-virtual") { return closePinnedChildren(vnode); }
+  // FR-118 wave 8 (user decision): the × semantics follow VISIBILITY.
+  // Children expanded = the user sees the whole branch: × closes ONLY this row
+  // (liberate — children re-parent to the grandparent, nothing hides), so
+  // nobody risks destroying a tree by accident, tabs go one by one.
+  // Children COLLAPSED = the X is closing a package the eye cannot audit:
+  // that is a tree close — Firefox-style confirm with the exact blast radius,
+  // and the twisty (Alt+Shift+T) is there to expand first.
+  const node = state.nodeById.get(id);
+  const kids = countDescendantTabs(id);
+  if (TT_DEBUG) dbg("closeFromList", "id=" + id, "kids=" + kids, "collapsed=" + (node ? isCollapsed(node) : "?"));
+  if (node && kids > 0 && isCollapsed(node)) {
+    if (!window.confirm(`This tab is collapsed with ${kids} tab${kids === 1 ? "" : "s"} inside. Close them all?`)) { if (TT_DEBUG) dbg("closeFromList: declined"); return; }
+    try { await cmd({ m: "CloseTree", tabId: id, mode: "cascade", confirmed: true }); updateUndoPill(); }
+    catch { /* the tab is already dead */ }
+    return;
+  }
   try { await cmd({ m: "CloseTab", tabId: id }); updateUndoPill(); } // FR-802: silent close, Undo in the footer
   catch { /* the tab is already dead */ }
 }
 
+/** FR-108 (user 2026-12-23): the × on the "Tabs from X" row must behave EXACTLY
+ * like on a normal tab: children EXPANDED = close only the row — no tab is
+ * destroyed (the owner lives in the strip), its tabs are freed to the window
+ * level; children COLLAPSED = an unauditable package: confirm, then close the
+ * block. The pinned owner survives either way. */
+async function closePinnedChildren(vnode) {
+  const owner = vnode.pinnedOwner;
+  const kids = (state.childMap.get(vnode.id) || [])
+    .filter((k) => k !== owner && state.nodeById.get(k)?.kind === "tab");
+  if (!kids.length) return; // an empty block cannot be closed from the tree
+  if (!isCollapsed(vnode)) {
+    // expanded: the wave-8 contract — silent close of THIS row only, children
+    // re-parent up (their grandparent is the window level), nothing dies.
+    // FR-108 (user 2026-12-23): the freed tabs take the BLOCK's slot in block
+    // order — exactly what store.remove("reparent") does for a normal tab. A
+    // bare MoveTab kept each tab's birth ordinal (its native strip index, often
+    // huge for late-opened block kids) and they dumped at the END of the list.
+    try {
+      const roots = (state.childMap.get(null) || [])
+        .filter((k) => !state.pinnedVirtual.has(k) && k !== owner && !kids.includes(k));
+      const parked = new Set(state.pinnedBefore.get(owner) || []); // tabs the user kept above the block
+      const ord = (k) => state.nodeById.get(k)?.ordinal ?? 0;
+      const others = roots.filter((k) => !parked.has(k));
+      const topOfPark = [...parked].filter((k) => roots.includes(k)).sort((a, b) => ord(a) - ord(b)).at(-1);
+      const base = (others.length ? Math.min(...others.map(ord)) : 10) - kids.length - 1;
+      let prev = topOfPark ?? null; // freed tabs take the block's slot: right after the parked row
+      for (const k of kids) {
+        // with a ref sibling the store splices in place and densely renumbers
+        // all roots; with none (nothing above the block) the explicit ordinal is
+        // the slot below every real root (the block sat at the very top before).
+        if (prev != null) await cmd({ m: "MoveTab", tabId: k, parentId: null, refTabId: prev, before: false, windowId: state.windowId });
+        else await cmd({ m: "MoveTab", tabId: k, parentId: null, ordinal: base, refTabId: null, windowId: state.windowId });
+        prev = k;
+      }
+    } catch (err) { console.warn(err); }
+    state.pinnedBefore.delete(owner); // the block is gone; its parking set goes with it
+    // the native mirror debounces to one reorder per 60ms — a 1..N-move loop can
+    // leave the strip behind the tree: force one mirror pass (existing command)
+    try { await cmd({ m: "MirrorNow", windowId: state.windowId }); } catch { /* service restarting */ }
+    return;
+  }
+  if (!window.confirm(STR.closePinnedChildrenCount(kids.length))) return;
+  try {
+    const r = await cmd({ m: "CloseDescendants", tabId: owner, confirmed: true });
+    if (r?.needConfirm && !window.confirm(STR.closePinnedChildrenCount(r.impact))) return;
+    updateUndoPill();
+  } catch { /* already closed */ }
+}
+
 function toggleSelect(id) {
+  // FR-108 (user 2026-12-23, "Move failed"): the synthetic 'Tabs from X' row is
+  // a VIEW FICTION — no such tab exists in the store, so any batch carrying its
+  // id dies with 'reparent rejected'. It never enters the selection.
+  if (state.pinnedVirtual.has(id)) return;
   if (state.selection.has(id)) state.selection.delete(id); else state.selection.add(id);
   fullRender();
 }
@@ -943,7 +1072,7 @@ function rangeSelect(id) {
   if (anchor == null) { toggleSelect(id); return; }
   const a = rows.indexOf(anchor), b = rows.indexOf(id);
   if (a < 0 || b < 0) { toggleSelect(id); return; }
-  for (const rid of rows.slice(Math.min(a, b), Math.max(a, b) + 1)) state.selection.add(rid);
+  for (const rid of rows.slice(Math.min(a, b), Math.max(a, b) + 1)) if (!state.pinnedVirtual.has(rid)) state.selection.add(rid);
   fullRender();
 }
 
@@ -980,7 +1109,7 @@ function openContextMenu(id, x, y) {
     if (state.selection.size > 1) {
       items.push({ label: STR.selectNone, run: () => { state.selection.clear(); fullRender(); } });
       items.push({ label: STR.invertSelection, run: () => {
-        for (const r of visibleRows()) state.selection.has(r.id) ? state.selection.delete(r.id) : state.selection.add(r.id);
+        for (const r of visibleRows()) { if (state.pinnedVirtual.has(r.id)) continue; state.selection.has(r.id) ? state.selection.delete(r.id) : state.selection.add(r.id); }
         fullRender();
       } });
       items.push({ sep: true });
@@ -1038,7 +1167,7 @@ function openContextMenu(id, x, y) {
     el.className = "item" + (it.danger ? " danger" : "");
     el.innerHTML = `<span>${escapeHtml(it.label)}</span>` + (it.kbd ? `<span class="kbd">${it.kbd}</span>` : "");
     if (it.hint) el.title = it.hint; // UX-review: the hint (e.g. about the left side) goes to the tooltip
-    el.onclick = () => { closeContextMenu(); it.run().catch((e) => console.warn(e)); };
+    el.onclick = () => { if (TT_DEBUG) dbg("menu:", JSON.stringify(it.label)); closeContextMenu(); it.run().catch((e) => console.warn(e)); };
     ctxEl.appendChild(el);
   }
   ctxEl.hidden = false;
@@ -1158,9 +1287,18 @@ async function closeOthersWithConfirm(id) {
   await cmd({ m: "CloseOthers", tabId: id, confirmed: true });
 }
 async function closeTreeWithConfirm(id, count) {
-  const thr = state.settings.closeConfirmThreshold ?? 15; // FR-118: 0 = never
-  if (thr <= 0 || count < thr || window.confirm(`Close ${count} tabs in this subtree?`))
-    await cmd({ m: "CloseTree", tabId: id, mode: "cascade", confirmed: true });
+  // FR-118 wave 8 (user: "silently closing a tree is surprising — Firefox asks"):
+  // a subtree close with children is a different act from closing a plain tab, so
+  // it ALWAYS asks, whatever the global bulk threshold says. The count and the
+  // keep-children escape hatch are in the question itself.
+  const kids = count - 1;
+  if (kids > 0) {
+    if (!window.confirm(`Close this tab and ${kids} tab${kids === 1 ? "" : "s"} opened from it?`)) return;
+  } else {
+    const thr = state.settings.closeConfirmThreshold ?? 15; // FR-118: 0 = never
+    if (thr > 0 && count >= thr && !window.confirm(`Close ${count} tabs in this subtree?`)) return;
+  }
+  await cmd({ m: "CloseTree", tabId: id, mode: "cascade", confirmed: true });
 }
 
 function closeContextMenu() { ctxEl.hidden = true; }
@@ -1239,7 +1377,9 @@ function dropZoneAt(row, clientY) {
   const r = row.getBoundingClientRect();
   const rel = (clientY - r.top) / r.height;
   const hasKids = (state.childMap.get(id) || []).length > 0;
-  if (node.kind === "group" || node.kind === "pinned-virtual" || (rel > 0.25 && rel < 0.75) || (hasKids && node.collapsed)) return "into";
+  // FR-108 (user 2026-12-23): "Tabs from X" is a droppable row like any other —
+  // centre joins the block, edges put the tab at root level next to the block.
+  if (node.kind === "group" || (rel > 0.25 && rel < 0.75) || (hasKids && node.collapsed)) return "into";
   return rel <= 0.25 ? "before" : "after";
 }
 function markZone(row, mode) {
@@ -1269,8 +1409,43 @@ function markTail(on) {
 async function applyDrop(ids, targetId, mode) {
   const tnode = state.nodeById.get(targetId);
   if (!tnode) return;
-  if (tnode.kind === "pinned-virtual") { // a pinned tab's children have no real parent to join
-    return; // FR-802: an illegal drop is silent (the drop cursor already said "no")
+  // FR-108 (user 2026-12-23): a batch id that stopped being a real tab mid-drag
+  // (closed, moved, or a stale view-fiction id) is SKIPPED — it used to throw
+  // mid-loop and paint "Move failed" over the moves that HAD succeeded.
+  ids = ids.filter((x) => state.nodeById.get(x)?.kind === "tab");
+  if (!ids.length) return;
+  // a fresh drop re-decides the position: clear any earlier "above the block"
+  // marks for these tabs (the before-block branch below re-adds it when due)
+  for (const s of state.pinnedBefore.values()) for (const id of ids) s.delete(id);
+  if (tnode.kind === "pinned-virtual") {
+    // FR-108 (user 2026-12-23): the synthetic row used to reject EVERY drop.
+    // Now all three zones mean something: centre = join the block (the real
+    // parent is the pinned tab), edges = root level right before/after the
+    // whole block. Its root neighbours are a view fiction, so the position
+    // travels as an explicit ordinal (midpoint of the neighbouring view roots).
+    const vkids = (state.childMap.get(targetId) || [])
+      .filter((k) => k !== tnode.pinnedOwner && state.nodeById.get(k)?.kind === "tab");
+    try {
+      for (const id of ids) {
+        if (mode === "into" || !vkids.length) { // join the block
+          await cmd({ m: "MoveTab", tabId: id, parentId: tnode.pinnedOwner, refTabId: null, windowId: state.windowId });
+        } else if (mode === "after") { // land at the tail of the block
+          await cmd({ m: "MoveTab", tabId: id, parentId: tnode.pinnedOwner, refTabId: vkids[vkids.length - 1], before: false, windowId: state.windowId });
+        } else { // "before": root row directly above the block. The block's slot
+          // is positional (rule in visibleRows), so the landing spot is a FACT we
+          // record, not an ordinal race (ordinals proved unreliable near tab ids
+          // of ~2.1e9 — user: the block jumped to the end of the list).
+          const s = state.pinnedBefore.get(tnode.pinnedOwner)
+            || (state.pinnedBefore.set(tnode.pinnedOwner, new Set()), state.pinnedBefore.get(tnode.pinnedOwner));
+          s.add(id);
+          const restOrd = (state.childMap.get(null) || [])
+            .filter((k) => !state.pinnedVirtual.has(k) && k !== id)
+            .map((k) => state.nodeById.get(k)?.ordinal ?? 0);
+          const ordinal = (restOrd.length ? Math.min(...restOrd) : 10) - 10;
+          await cmd({ m: "MoveTab", tabId: id, parentId: null, ordinal, refTabId: null, windowId: state.windowId });
+        }
+      }
+    } catch (err) { console.warn(err); showNotice("Move failed", false); }
     return;
   }
   try {
@@ -1319,6 +1494,7 @@ document.addEventListener("pointermove", (e) => {
     const id = Number(ptrDrag.row.dataset.id);
     ptrDrag.ids = ptrDrag.row.classList.contains("pcell") ? [id] // strip icon: always solo
       : state.selection.has(id) ? [...state.selection] : [id];
+    ptrDrag.ids = ptrDrag.ids.filter((x) => !state.pinnedVirtual.has(x)); // FR-108: never the fake row
     html5Guard = Date.now() + 1000; // our own draggable=true rows would also fire dragstart
     ptrDrag.row.classList.add("dragging");
     document.body.classList.add("pointer-drag");
@@ -1389,7 +1565,7 @@ treeEl.addEventListener("dragstart", (e) => {
   const row = e.target.closest(".row");
   if (!row || Date.now() < html5Guard) { e.preventDefault(); return; } // pointer engine owns this gesture
   const id = Number(row.dataset.id);
-  dragIds = state.selection.has(id) ? [...state.selection] : [id];
+  dragIds = (state.selection.has(id) ? [...state.selection] : [id]).filter((x) => !state.pinnedVirtual.has(x)); // FR-108
   e.dataTransfer.setData("text/x-treetab", JSON.stringify(dragIds));
   e.dataTransfer.effectAllowed = "move";
   row.classList.add("dragging");
@@ -1417,6 +1593,7 @@ treeEl.addEventListener("dragover", (e) => {
 treeEl.addEventListener("drop", async (e) => {
   e.preventDefault();
   const row = e.target.closest(".row");
+  if (TT_DEBUG) dbg("drop", "onto=" + (row ? row.dataset.id : "tree"), "dragging=" + (dragIds ? [...dragIds].join(",") : "external-link"));
   if (!dragIds) { // G-07b: a link from the page → new child of the row
     if (!row) return;
     const url = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "")
@@ -1561,11 +1738,12 @@ document.addEventListener("keydown", (e) => {
     case "ArrowRight": if (curId != null) { const n = state.nodeById.get(curId); if (n?.collapsed) cmd({ m: "ToggleCollapse", tabId: curId, collapsed: false }); } break;
     case "ArrowLeft": if (curId != null) { const n = state.nodeById.get(curId); if (n && !n.collapsed && (state.childMap.get(curId) || []).length) cmd({ m: "ToggleCollapse", tabId: curId, collapsed: true }); else if (n?.parentId != null) cmd({ m: "Activate", tabId: n.parentId, windowId: state.windowId }); } break;
     case "Delete": case "Backspace": if (curId != null) { e.preventDefault();
+      if (state.nodeById.get(curId)?.kind === "pinned-virtual") { closePinnedChildren(state.nodeById.get(curId)); break; } // FR-108
       if (e.shiftKey && state.settings.shiftDeleteClosesTree !== false) closeTreeWithConfirm(curId, countDescendantTabs(curId) + 1);
       else cmd({ m: "CloseTab", tabId: curId });
     } break;
     case " ": if (curId != null) { e.preventDefault(); toggleSelect(curId); } break;
-    case "a": if (e.ctrlKey || e.metaKey) { e.preventDefault(); for (const r of rows) state.selection.add(r.id); fullRender(); } break;
+    case "a": if (e.ctrlKey || e.metaKey) { e.preventDefault(); for (const r of rows) if (!state.pinnedVirtual.has(r.id)) state.selection.add(r.id); fullRender(); } break;
     case "b": if ((e.ctrlKey || e.metaKey) && curId != null) { // FR-301: new sibling
       e.preventDefault();
       const n = state.nodeById.get(curId);
@@ -1653,7 +1831,7 @@ function openMenuAt(items, x, y) {
     el.className = "item" + (it.danger ? " danger" : "");
     el.textContent = it.label;
     if (it.hint) el.title = it.hint; // the item's hint goes to the tooltip, not into the menu row
-    el.onclick = () => { closeContextMenu(); Promise.resolve(it.run()).catch((e) => console.warn(e)); };
+    el.onclick = () => { if (TT_DEBUG) dbg("menu:", JSON.stringify(it.label)); closeContextMenu(); Promise.resolve(it.run()).catch((e) => console.warn(e)); };
     ctxEl.appendChild(el);
   }
   ctxEl.hidden = false;

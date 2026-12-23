@@ -24,6 +24,11 @@ names = zipfile.ZipFile(sys.argv[1]).namelist()
 assert "manifest.json" in names, "manifest.json must sit at the zip root: " + str(names[:8])
 assert not any(n.startswith("dist/") or n.startswith("treetab-") for n in names), "no wrapper folder allowed"
 assert not any(n.endswith(".map") for n in names), "no source maps in the store package"
+# a --dev dist must never reach the store: debug tracing is compiled out by the
+# release build (build.sh without --dev); guard against packing it by mistake
+dbg = zipfile.ZipFile(sys.argv[1]).read("shared/debug.js").decode("utf-8", "replace")
+assert "export const TT_DEBUG = false;" in dbg, \
+    "shared/debug.js still has TT_DEBUG=true — rebuild with plain `bash scripts/build.sh` (no --dev) before packaging"
 print("store zip entries:", len(names))
 PY
 sha256sum "$OUT" | tee "$OUT.sha256"

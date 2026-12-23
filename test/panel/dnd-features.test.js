@@ -237,11 +237,14 @@ test("FR-108: children of a pinned tab regroup under a synthetic 'Tabs from' row
     await h.svc.cmdMoveTab({ tabId: 13, parentId: 12, windowId: 1 });
     await h.svc.cmdPinTab(12, true); // the row pin button is gone (menu/keyboard only)
     await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "12 pinned");
-    const vid = -1000000 - 12;
+    const vid = -2000000 - 12;
     const vrow = await until(() => h.rowOf(vid), 1500, "synthetic row");
     assert.match(vrow.querySelector(".label").textContent, /Tabs from c/, "named after the pinned tab");
     const order = ids(h.rows());
     assert.ok(order.indexOf(vid) < order.indexOf(13), "13 hangs under the synthetic row: " + order);
+    // FR-108 (user 2026-12-23, second pass): the block is BORN at the start of
+    // the list — moving it requires an explicit drop above it, never tab churn
+    assert.equal(order[0], vid, "the synthetic block must be the first row");
     assert.ok(!h.rowOf(12), "the pinned tab itself stays an orphan (icon only)");
     assert.ok(!h.svc.store.get(13).parentId === false || h.svc.store.get(13).parentId === 12,
       "the tree in the background is untouched — regrouping is view-side only");
@@ -296,7 +299,7 @@ test("FR-108: a child under 'Tabs from X' moves by keyboard among the ROOT level
     await h.svc.cmdMoveTab({ tabId: 13, parentId: 12, windowId: 1 });
     await h.svc.cmdPinTab(12, true); // the row pin button is gone (menu/keyboard only)
     await until(() => h.chrome.__tabs.get(12).pinned === true, 1500, "12 pinned");
-    const vid = -1000000 - 12;
+    const vid = -2000000 - 12;
     await until(() => h.rowOf(vid), 1500, "synthetic row");
     // 14 is a root, 13 hangs under the virtual row: Alt+O must re-apply against
     // the real tree (parentId null = root level), never parentId = -1000012
@@ -307,5 +310,111 @@ test("FR-108: a child under 'Tabs from X' moves by keyboard among the ROOT level
     const mv = h.requestsOf("MoveTab").at(-1);
     assert.equal(mv.parentId, null, "keyboard move of a pinned-tab child targets the root level");
     await until(() => h.svc.store.get(13).parentId === null, 1500, "13 became a root via keyboard");
+  } finally { h.cleanup(); }
+});
+
+// FR-108 (user 2026-12-23): "Tabs from X" was a black hole — every drop was
+// silently rejected and the row could not be closed at all.
+async function panelWithPinnedChild() {
+  const h = await panel();
+  // real tree: 13 is a child of 12, then 12 gets pinned -> virtual row appears
+  await h.svc.cmdMoveTab({ tabId: 13, parentId: 12, windowId: 1 });
+  await h.svc.cmdPinTab(12, true);
+  const vid = -2000000 - 12;
+  await until(() => h.rowOf(vid), 1500, "synthetic row");
+  return { h, vid };
+}
+
+test("FR-108: an edge drop on the 'Tabs from X' row lands at ROOT level before the block", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  try {
+    // the tree paints in root order; the block sits where the pinned tab lived.
+    // 14 is a root at the tail: an edge drop must land it DIRECTLY above the block.
+    const r = await pdnd(h, 14, vid, { mode: "before" });
+    assert.equal(r.mode, "before", "the virtual row's top edge is a real drop zone now");
+    await until(() => h.svc.store.get(14).parentId === null, 1500, "14 stays a root");
+    await until(() => {
+      const o = ids(h.rows());
+      return o.indexOf(14) >= 0 && o.indexOf(14) + 1 === o.indexOf(vid);
+    }, 1500, "14 renders directly above the pinned block");
+  } finally { h.cleanup(); }
+});
+
+test("FR-108 (user 2026-12-23): the synthetic row never enters the selection — a stale fake id in a drag batch poisoned it with 'Move failed'", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  try {
+    // ctrl+click on the synthetic row: it is a view fiction, not a draggable tab
+    h.rowOf(vid).dispatchEvent(new h.win.MouseEvent("click", h.mouseEv(10, 10, { ctrlKey: true })));
+    await h.tick(120);
+    assert.equal(h.rowOf(vid).className.includes("selected"), false, "the fake row must not paint as selected");
+    // Alt+A (select all) then Ctrl+A both must skip it as well
+    keyOn(h, "a", { altKey: true }); await h.tick(120);
+    assert.equal(h.rowOf(vid).className.includes("selected"), false, "select-all must skip the fake row");
+    // and a normal drag still works with the block on screen
+    const r = await pdnd(h, 14, 10, { mode: "into" });
+    assert.equal(r.mode, "into");
+    await until(() => h.svc.store.get(14).parentId === 10, 1500, "14 child of 10");
+    assert.equal(h.requestsOf("MoveTab").some((q) => q.tabId === vid), false, "no MoveTab may carry the fake id");
+  } finally { h.cleanup(); }
+});
+
+test("FR-108: the centre drop on 'Tabs from X' joins the block (parent = the pinned tab)", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  try {
+    const r = await pdnd(h, 14, vid, { mode: "into" });
+    assert.equal(r.mode, "into");
+    await until(() => h.svc.store.get(14).parentId === 12, 1500, "14 joined the pinned tab's subtree");
+  } finally { h.cleanup(); }
+});
+
+test("FR-108 (user 2026-12-23): X on an EXPANDED 'Tabs from X' frees the tabs, kills nothing (identical to a normal tab)", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  const log = [];
+  h.win.confirm = (msg) => { log.push(msg); return true; };
+  try {
+    const close = h.rowOf(vid).querySelector(".close");
+    assert.ok(close && !close.hidden, "the synthetic row has a working X now");
+    await h.clickEl(close);
+    await h.tick(200);
+    assert.equal(log.length, 0, "expanded children: no confirm, same as any tab row");
+    assert.ok(h.chrome.__tabs.has(13), "wave-8 contract: a plain close destroys NOTHING");
+    await until(() => h.svc.store.get(13).parentId === null, 1500, "the block tab freed to the window level");
+    // user 2026-12-23 ("its children flew to the END"): freed tabs take the BLOCK's
+    // slot (it was first) — never the tail of the root list
+    await until(() => ids(h.rows())[0] === 13, 1500, "freed 13 must render FIRST, where the block was: " + ids(h.rows()).join(","));
+    assert.ok(h.chrome.__tabs.has(12) && h.chrome.__tabs.get(12).pinned, "the pinned owner survives");
+    await until(() => !h.rowOf(vid), 1500, "the empty block disappears");
+  } finally { h.cleanup(); }
+});
+
+test("FR-108: X on a COLLAPSED 'Tabs from X' asks, then closes the block (owner survives)", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  const log = [];
+  h.win.confirm = (msg) => { log.push(msg); return true; };
+  try {
+    await h.clickEl(h.rowOf(vid).querySelector(".twisty")); // collapse the block
+    await until(() => !h.rowOf(13), 1500, "block children hidden");
+    await h.clickEl(h.rowOf(vid).querySelector(".close"));
+    await until(() => log.length === 1, 1500, "confirm asked for the hidden package");
+    assert.match(log[0], /1 tab opened from this pinned tab/, `confirm text: ${log[0]}`);
+    await until(() => !h.chrome.__tabs.has(13), 1500, "the block closed");
+    assert.ok(h.chrome.__tabs.has(12), "the pinned tab itself stays open");
+    assert.equal(h.chrome.__tabs.get(12).pinned, true, "still pinned");
+    await until(() => !h.rowOf(vid), 1500, "the empty synthetic row disappears");
+  } finally { h.cleanup(); }
+});
+
+test("FR-108: declining the COLLAPSED block close asks and closes nothing", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  const log = [];
+  h.win.confirm = (msg) => { log.push(msg); return false; };
+  try {
+    await h.clickEl(h.rowOf(vid).querySelector(".twisty")); // collapse the block
+    await until(() => !h.rowOf(13), 1500, "block children hidden");
+    await h.clickEl(h.rowOf(vid).querySelector(".close"));
+    await until(() => log.length === 1, 1500, "confirm asked");
+    await h.tick(150);
+    assert.ok(h.chrome.__tabs.has(13), "nothing was closed on decline");
+    assert.equal(h.requestsOf("CloseDescendants").length, 0, "no close command left the panel");
   } finally { h.cleanup(); }
 });
