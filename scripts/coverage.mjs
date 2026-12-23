@@ -25,6 +25,21 @@ const V8DIR = join(COV, "v8");
 const MANIFEST = join(COV, "bundles.jsonl");
 const argv = process.argv.slice(2);
 let minLine = 0;
+// A gate is only honest on the version CI runs. `node --test <dir>` silently
+// "passed" nothing on Node <23 while 26 happily ran the suite (v0.3.1/v0.3.2
+// releases: GitHub gate red, local green). Refuse loud mismatches.
+const WANT = 22; // keep in sync with .nvmrc and .github/workflows/*.yml
+const MAJOR = Number(process.versions.node.split(".")[0]);
+if (MAJOR < WANT) {
+  console.error(`coverage.mjs: Node >= ${WANT} required (CI runs ${WANT}.x), running ${process.versions.node}.`);
+  process.exit(2);
+}
+if (MAJOR !== WANT && process.env.TT_ALLOW_NODE !== "1") {
+  console.error(`coverage.mjs: WARNING — CI gates on Node ${WANT}.x, this is ${process.versions.node}. ` +
+    `Newer runners can swallow real failures (v0.3.1/0.3.2: local green, CI red). ` +
+    `A green run here promises nothing for the release gate; set TT_ALLOW_NODE=1 to silence.`);
+}
+
 const mi = argv.indexOf("--min");
 if (mi >= 0) { minLine = Number(argv[mi + 1]); argv.splice(mi, 2); }
 
@@ -32,8 +47,13 @@ rmSync(COV, { recursive: true, force: true });
 mkdirSync(V8DIR, { recursive: true });
 writeFileSync(MANIFEST, "");
 
+// Explicit FILE list, not directory args: `node --test <dir>` exists only in
+// Node >= 23 (CI runs 22: "Cannot find module .../test/unit"). The list is also
+// deterministic across shells — no glob quoting traps.
+const testFiles = ["test/unit", "test/panel"]
+  .flatMap((d) => readdirSync(join(ROOT, d)).filter((f) => f.endsWith(".test.js")).sort().map((f) => d + "/" + f));
 const run = spawnSync(process.execPath,
-  ["--test", "--test-reporter=dot", "test/unit/", "test/panel/", ...argv],
+  ["--test", "--test-reporter=dot", ...testFiles, ...argv],
   { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, NODE_V8_COVERAGE: V8DIR, TT_COV_MANIFEST: MANIFEST },
     maxBuffer: 64 * 1024 * 1024 });

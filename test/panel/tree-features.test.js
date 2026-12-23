@@ -240,10 +240,14 @@ test("FR-109: New group from the context menu (rename prompt), group row", async
     h.win.prompt = () => "Work";
     ctx(h, 10);
     await menuClick(h, /^New group$/);
+    // RACE (found by the Node 22 gate, v0.3.2 release): NewGroup creates the node
+    // empty, renameGroup renames it a moment later — wait for the RENAME, not for
+    // the birth, or the assertion loses against the event loop.
     const gid = await until(() => {
-      const g = [...h.svc.store.toJSON().nodes].find((n) => n.kind === "group");
-      return g && h.svc.store.get(10).parentId === g.id ? g.id : false;
-    }, 2000, "group node with child");
+      const g = [...h.svc.store.toJSON().nodes].find((n) => n.kind === "group"
+        && n.title === "Work" && h.svc.store.get(10).parentId === n.id);
+      return g ? g.id : false;
+    }, 2000, "group node renamed to 'Work' with child 10");
     assert.equal(h.svc.store.get(gid).title, "Work");
     await until(() => h.rowOf(gid), 1500, "group row rendered"); // re-render after the diff
     assert.ok(h.rowOf(gid).classList.contains("group"), "group row rendered");

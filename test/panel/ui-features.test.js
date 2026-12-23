@@ -204,13 +204,6 @@ test("FR-212: auto-scroll to the active tab (scrollIntoView when it leaves the v
   } finally { h.cleanup(); }
 });
 
-test("FR-800/notice: recovery is a quiet banner — Details yes, Undo no (UX review); the Undo button sends UndoClose", async () => {
-  const h = await panel();
-  try {
-    // FR-802 (user 2026-12-16): routine notifications are DROPPED — closing a tab must
-    // never flash a bar over the tree. Only the recovery kind may reach the user.
-    h.broadcast({ kind: "closed", text: "Closed 1 tab" });
-
 test("FR-802: closing tabs by any path refreshes the Undo pill (the notice is silent)", async () => {
   // The pill is the ONLY close feedback now — it must appear when the browser
   // itself closes a tab (Ctrl+W), not only when the panel's own close was pressed.
@@ -226,6 +219,13 @@ test("FR-802: closing tabs by any path refreshes the Undo pill (the notice is si
     await h.until(() => h.requestsOf("UndoClose").length >= 1, 2000, "UndoClose sent");
   } finally { h.cleanup(); }
 });
+
+test("FR-800/notice: recovery is a quiet banner — Details yes, Undo no (UX review); the Undo button sends UndoClose", async () => {
+  const h = await panel();
+  try {
+    // FR-802 (user 2026-12-16): routine notifications are DROPPED — closing a tab must
+    // never flash a bar over the tree. Only the recovery kind may reach the user.
+    h.broadcast({ kind: "closed", text: "Closed 1 tab" });
     await h.tick(80);
     assert.equal(h.$("#notice").hidden, true, "a routine 'closed' notification stays silent");
     h.broadcast({ kind: "recovery", text: "restored", lost: 2 });

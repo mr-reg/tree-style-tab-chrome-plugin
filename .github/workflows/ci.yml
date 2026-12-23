@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22  # keep in sync with .nvmrc + coverage.mjs tripwire
       - name: Install test tooling (jsdom)
         run: npm install --no-audit --no-fund
       - name: Regression gate (build + unit + jsdom + coverage + FR matrix)
