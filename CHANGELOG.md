@@ -4,6 +4,27 @@ All notable changes to TreeTab are documented here.
 Versions follow SemVer; the build in `dist/` carries the same version as
 `dist-src/manifest.json` (guarded by `test/unit/versioning.test.js`).
 
+## [0.3.3] — 2026-12-26
+
+- Packaging: dropped the folder-zip release artifact (`make_package.sh`) — the
+  flat Chrome Web Store zip (`make_store_zip.sh`) doubles as the Load-unpacked
+  download, so GitHub Releases now carry exactly one zip. Store auto-publish
+  stays OFF by decision; releasing means the tag + a manual dashboard upload.
+- Drag-and-drop engine (FR-214), two user-reported bugs fixed at the root:
+  - the edge auto-scroll now dies WITH the gesture — releasing inside the top or
+    bottom edge band no longer leaves a zombie scroll loop that drags a long list
+    back to the top forever (the "panel keeps snapping to the top" report), and
+    rows can no longer slide out from under a stationary cursor mid-drop;
+  - the drop target is resolved at the RELEASE point, not from the last pointer
+    move Chromium happened to deliver — a swallowed final move can no longer drop
+    a tab onto the wrong row; releasing a tab onto itself cancels silently;
+  - a second tab dragged "before the Tabs-from-X block" now lands exactly on the
+    shown line (directly above the block, no ordinal tie with the parked row),
+    parked rows keep their promised top place even after the block disappears
+    with its last child, and a drop aimed at the block line can never be
+    swallowed by the one-frame snapshot race that used to delete the row first
+    ("sometimes nothing happens" — fixed with a real-Chromium regression suite).
+
 ## [0.3.2] — 2026-12-23
 
 - The "Tabs from X" row (children of a pinned tab) is no longer a dead end: it is

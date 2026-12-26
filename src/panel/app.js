@@ -76,6 +76,7 @@ function keepAlivePing(retry) {
   });
 }
 window.__ttKeepAlive = keepAlivePing; // test hook
+window.__ttApplyDrop = applyDrop;      // test hook: aim a drop at a point the DOM no longer has
 window.__ttBridge = bridge;          // test hook: watchdog scenarios
 
 function cmd(msg) {
@@ -263,6 +264,14 @@ function visibleRows() {
   const blocks = roots.filter((id) => state.pinnedVirtual.has(id));
   const rest = new Set(roots.filter((id) => !state.pinnedVirtual.has(id)));
   const order = [];
+  // FR-214 (user 2026-12-25): pulling the LAST child out deletes the block row —
+  // but the rows parked ABOVE it must keep their promise (they were aimed at the
+  // very top) instead of sinking to the ordinal tail: "took the child out in front
+  // of the tree and it went somewhere".
+  for (const [owner, set] of state.pinnedBefore) {
+    if (state.pinnedVirtual.has(-2000000 - owner)) continue; // live block orders its own
+    for (const t of [...set].filter((x) => rest.has(x))) { order.push(t); rest.delete(t); }
+  }
   for (const vid of blocks) {
     const owner = state.nodeById.get(vid)?.pinnedOwner;
     for (const t of [...(state.pinnedBefore.get(owner) || [])].filter((x) => rest.has(x))) {
@@ -1407,7 +1416,14 @@ function markTail(on) {
 }
 /** The single place where a drop mutates the tree. FR-104/107/108/110. */
 async function applyDrop(ids, targetId, mode) {
-  const tnode = state.nodeById.get(targetId);
+  // FR-214 (user 2026-12-25): a snapshot that killed the synthetic block row (last
+  // child dragged out) can beat the drop by one frame: the line is still on screen,
+  // the node is gone, and the drop used to be SWALLOWED IN SILENCE — the literal
+  // "sometimes nothing happens". The row id still carries its meaning: rebuild it.
+  let tnode = state.nodeById.get(targetId);
+  if (!tnode && targetId < 0 && state.tabs.get(-2000000 - targetId)) {
+    tnode = { kind: "pinned-virtual", id: targetId, pinnedOwner: -2000000 - targetId };
+  }
   if (!tnode) return;
   // FR-108 (user 2026-12-23): a batch id that stopped being a real tab mid-drag
   // (closed, moved, or a stale view-fiction id) is SKIPPED — it used to throw
@@ -1427,7 +1443,10 @@ async function applyDrop(ids, targetId, mode) {
       .filter((k) => k !== tnode.pinnedOwner && state.nodeById.get(k)?.kind === "tab");
     try {
       for (const id of ids) {
-        if (mode === "into" || !vkids.length) { // join the block
+        // A LIVE block always has kids; no kids means the ghost of a snapshot race
+        // (FR-214) — its "before" edge keeps its literal root meaning (park),
+        // "after"/centre still join the owner (a ghost has no block tail to split).
+        if (mode === "into" || (!vkids.length && mode === "after")) { // join the block
           await cmd({ m: "MoveTab", tabId: id, parentId: tnode.pinnedOwner, refTabId: null, windowId: state.windowId });
         } else if (mode === "after") { // land at the tail of the block
           await cmd({ m: "MoveTab", tabId: id, parentId: tnode.pinnedOwner, refTabId: vkids[vkids.length - 1], before: false, windowId: state.windowId });
@@ -1435,14 +1454,32 @@ async function applyDrop(ids, targetId, mode) {
           // is positional (rule in visibleRows), so the landing spot is a FACT we
           // record, not an ordinal race (ordinals proved unreliable near tab ids
           // of ~2.1e9 — user: the block jumped to the end of the list).
-          const s = state.pinnedBefore.get(tnode.pinnedOwner)
-            || (state.pinnedBefore.set(tnode.pinnedOwner, new Set()), state.pinnedBefore.get(tnode.pinnedOwner));
-          s.add(id);
-          const restOrd = (state.childMap.get(null) || [])
-            .filter((k) => !state.pinnedVirtual.has(k) && k !== id)
-            .map((k) => state.nodeById.get(k)?.ordinal ?? 0);
-          const ordinal = (restOrd.length ? Math.min(...restOrd) : 10) - 10;
-          await cmd({ m: "MoveTab", tabId: id, parentId: null, ordinal, refTabId: null, windowId: state.windowId });
+          // FR-214 (user 2026-12-25): the drop lands ON THE LINE THE USER AIMED AT.
+          // If rows are already parked above the block, "before" means between the
+          // last parked row and the block — the old min-10 formula stacked every
+          // next drop ABOVE the parked ones: it vanished out of sight and read as
+          // "nothing happened". refTabId splice (dense renumber, no ties) when a
+          // parked row exists, an explicit ordinal only for the very first park.
+          // Park only AFTER the move lands: a failed drop must not haunt the view.
+          let parked = state.pinnedBefore.get(tnode.pinnedOwner);
+          if (!parked) { parked = new Set(); state.pinnedBefore.set(tnode.pinnedOwner, parked); }
+          // FR-214 honesty note: park SYNCHRONOUSLY — the snapshot repaint can beat
+          // the awaited response (and does under load: flaked 2/3 on chromium-159),
+          // and a row without its mark paints right UNDER the block, where the
+          // block-first rule owns the top. A failed move un-parks below.
+          parked.add(id);
+          try {
+            const roots = state.childMap.get(null) || [];
+            const lastParked = [...parked].filter((k) => roots.includes(k) && k !== id).at(-1);
+            if (lastParked != null) {
+              await cmd({ m: "MoveTab", tabId: id, parentId: null, refTabId: lastParked, before: false, windowId: state.windowId });
+            } else {
+              const restOrd = roots.filter((k) => !state.pinnedVirtual.has(k) && k !== id)
+                .map((k) => state.nodeById.get(k)?.ordinal ?? 0);
+              await cmd({ m: "MoveTab", tabId: id, parentId: null,
+                ordinal: (restOrd.length ? Math.min(...restOrd) : 10) - 10, refTabId: null, windowId: state.windowId });
+            }
+          } catch (e) { parked.delete(id); throw e; } // no ghost: a failed drop leaves no mark
         }
       }
     } catch (err) { console.warn(err); showNotice("Move failed", false); }
@@ -1512,17 +1549,35 @@ document.addEventListener("pointermove", (e) => {
   else if (ptrDrag.lastMode) indicator(ptrDrag.lastMode === "into" ? "child of" : `move ${ptrDrag.lastMode}`, e.clientX, e.clientY);
   autoScroll(e.clientY);
 }, { passive: false });
-function endPtrDrag(commit) {
+function endPtrDrag(commit, e) {
   const d = ptrDrag;
   ptrDrag = null;
   document.body.classList.remove("pointer-drag");
-  clearDrag();
+  // FR-214 (user 2026-12-25): resolve the target at RELEASE, from the release point.
+  // lastTarget came from the last pointermove — Chromium coalesces/drops final moves
+  // and autoscroll slides rows under a stationary cursor, so the remembered zone
+  // could name a row the pointer had already left: a drop onto the wrong row, or a
+  // silent onto-oneself. Release back on the dragged row cancels; release in the
+  // empty tail space still means "to root level, at the end".
+  if (commit && d && d.ids && e) {
+    const row = rowFromPoint(e.clientX, e.clientY);
+    const tid = row ? Number(row.dataset.id) : null;
+    if (row && tid != null && !d.ids.includes(tid)) {
+      d.lastTarget = tid; d.lastMode = dropZoneAt(row, e.clientY);
+    } else if (row && tid != null) {
+      d.lastTarget = null; // released back on itself: cancel, never "move onto yourself"
+    } else {
+      const tail = tailTarget(e.clientY);
+      if (tail) { d.lastTarget = tail.id; d.lastMode = tail.mode; }
+    }
+  }
+  clearDrag(); // AFTER the target resolve (it kills the autoscroll loop, clears marks)
   if (d && commit && d.ids && d.lastTarget != null && d.lastMode) {
     suppressClick();
     applyDrop(d.ids, d.lastTarget, d.lastMode);
   }
 }
-document.addEventListener("pointerup", (e) => { if (ptrDrag && e.pointerId === ptrDrag.pid) endPtrDrag(true); });
+document.addEventListener("pointerup", (e) => { if (ptrDrag && e.pointerId === ptrDrag.pid) endPtrDrag(true, e); });
 document.addEventListener("pointercancel", () => { if (ptrDrag) endPtrDrag(false); });
 
 // ----- keyboard moves (FR-104; works wherever the mouse does not) -----
@@ -1616,6 +1671,13 @@ let indEl = $("#dnd-indicator");
 function indicator(text, x, y) { indEl.hidden = false; indEl.textContent = text;
   indEl.style.left = x + 12 + "px"; indEl.style.top = y + 12 + "px"; }
 function clearDrag() { indEl.hidden = true; dragIds = null; clearDropMarks();
+  // FR-214 (user 2026-12-25): end the edge-autoscroll WITH the gesture. The loop
+  // stopped only on a native dragleave — but the pointer engine never fires HTML5
+  // drag events, so a drag released inside the top/bottom edge band left a ZOMBIE
+  // interval scrolling the list up forever: the "big list keeps snapping to the
+  // top" bug; and a later drop then hit whatever row slid under the stationary
+  // cursor instead of the target — the "drop sometimes does nothing" bug.
+  scrollDir = 0; clearInterval(scrollTimer);
   for (const el of treeEl.querySelectorAll(".dragging")) el.classList.remove("dragging"); }
 function clearDropMarks() {
   for (const el of treeEl.querySelectorAll(".drop-into,.drop-line-before,.drop-line-after"))

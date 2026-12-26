@@ -2,7 +2,9 @@
 
 1. Build the extension:
    `bash scripts/build.sh`  → the `dist/` directory
-   (or take a ready `treetab-<ver>.zip` and unpack it into an empty folder).
+   (or download a released `treetab-store-<ver>.zip` and unpack it into an
+   empty folder — the store zip has no wrapper folder, its root is the
+   extension itself, so the unpacked folder is what step 4 wants).
 2. In Helium open `helium://extensions` (or `chrome://extensions`).
 3. Turn on **Developer mode** (the switch at the top right).
 4. **Load unpacked** → select the `dist/` directory (or the unpacked zip).

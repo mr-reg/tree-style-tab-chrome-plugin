@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Chrome Web Store package.
 #
-# The store wants the extension files WITHOUT a wrapper folder (unlike the
-# human-transfer zip of make_package.sh, which unpacks to one neat folder).
-# `zip -D` disables the directory entry so the archive root IS dist/.
+# The store wants the extension files WITHOUT a wrapper folder (the folder is
+# what Load-unpacked takes; unpacking this zip into a directory gives exactly
+# that). `zip -D` disables the directory entry so the archive root IS dist/.
 #
 # dist/ is already store-clean: build.sh strips the developer-only
 # `externally_connectable` block, everything is English-only, icons are present.

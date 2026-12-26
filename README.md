@@ -37,13 +37,14 @@ should work (feature-detected).
 ## Install
 
 1. Build: `bash scripts/build.sh` → `dist/`
-   (or download a released `treetab-<version>.zip` and unpack it — it expands
-   to a single `treetab-<version>/` folder with `INSTALL.txt` inside; the zip
-   is a release artifact, not committed).
+   (or download a released `treetab-store-<version>.zip` and unpack it into an
+   empty folder; the zip is flat — its root is the extension — so the unpacked
+   folder is a valid Load-unpacked target. Zips are release artifacts, not
+   committed).
 2. Open `chrome://extensions` (Helium: `helium://extensions`).
 3. Enable **Developer mode**.
-4. **Load unpacked** → select `dist/` (or the unpacked `treetab-<version>/`
-   folder — the one that contains `manifest.json`).
+4. **Load unpacked** → select `dist/` (or the unpacked zip folder — the one
+   that contains `manifest.json`).
 5. Click the TreeTab toolbar icon (or right-click a tab → Extensions →
    TreeTab → More actions). Pin the panel via the browser menu to keep it open
    across tabs.
@@ -57,15 +58,14 @@ extension can (verified empirically, see `04-feasibility-gaps.md` §G-19).
 
 - Source of truth: git tag `vX.Y.Z` == `dist-src/manifest.json` version
   (gated by the unit tests). Pushing the tag runs the `release.yml` workflow:
-  regression gate, GitHub Release with two zips — `treetab-<v>.zip`
-  (unpacked-load folder) and `treetab-store-<v>.zip` (Chrome Web Store, flat) —
-  and, once the CWS secrets are configured, upload + publish via the store API.
+  regression gate, GitHub Release with `treetab-store-<v>.zip` (Chrome Web
+  Store, flat — also fine for Load-unpacked), and, once the CWS secrets are
+  configured, upload + publish via the store API.
 - The FIRST store item must be uploaded once manually in the
   [Developer Dashboard](https://chrome.google.com/webstore/devconsole) (the API
   cannot create items); `docs/STORE-LISTING.md` is the copy-paste kit for that.
-- Local builds: `bash scripts/make_package.sh` (folder zip) /
-  `bash scripts/make_store_zip.sh` (store zip). `scripts/build.sh` strips
-  developer hooks by default; `--dev` keeps them for the local probes.
+- Local build: `bash scripts/make_store_zip.sh` (store zip). `scripts/build.sh`
+  strips developer hooks by default; `--dev` keeps them for the local probes.
 
 ## Repository layout
 

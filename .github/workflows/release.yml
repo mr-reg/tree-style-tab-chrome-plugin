@@ -1,14 +1,14 @@
 name: Release
 
-# Tag v* -> verify the tree -> GitHub Release with packages -> Chrome Web Store.
+# Tag v* -> verify the tree -> GitHub Release with the store zip -> Chrome Web Store.
 #
-# Chrome Web Store publishing needs one-time secrets (Settings > Secrets):
+# Chrome Web Store publishing is OFF unless the repo variable PUBLISH_CWS=true
+# and the one-time secrets are set (Settings > Secrets):
 #   CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN, CWS_PUBLISHER_ID, CWS_EXT_ID
-# and the repo variable PUBLISH_CWS=true. The FIRST version of an item can only be
-# uploaded manually in the Developer Dashboard (the API cannot create items); once
-# it exists and was published once there, this workflow ships every later tag by
-# itself. Without the secrets/variable the store step is skipped and the GitHub
-# Release still lands.
+# The FIRST version of an item can only be uploaded manually in the Developer
+# Dashboard (the API cannot create items). Without the variable the workflow
+# still builds, gates and publishes the GitHub Release; the store update is a
+# manual zip upload from that release.
 
 on:
   push:
@@ -42,18 +42,15 @@ jobs:
       - name: Regression gate (build + unit + jsdom + FR matrix)
         run: bash scripts/regress.sh --quick
 
-      - name: Build packages
+      - name: Build the store package
         run: |
           bash scripts/build.sh
-          bash scripts/make_package.sh
           bash scripts/make_store_zip.sh
 
-      - name: GitHub Release with both zips
+      - name: GitHub Release with the store zip
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            treetab-*.zip
-            treetab-*.zip.sha256
             treetab-store-*.zip
             treetab-store-*.zip.sha256
           body_path: CHANGELOG.md

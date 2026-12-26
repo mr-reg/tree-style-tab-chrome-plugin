@@ -358,6 +358,120 @@ test("FR-108 (user 2026-12-23): the synthetic row never enters the selection —
   } finally { h.cleanup(); }
 });
 
+test("FR-214 (user 2026-12-25): a second 'before the block' drop lands on the shown line (directly above the block), never stacked invisibly, no ordinal tie", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  try {
+    let r = await pdnd(h, 14, vid, { mode: "before" });
+    assert.equal(r.mode, "before");
+    await until(() => h.svc.store.get(14).parentId === null, 1500, "14 parked above the block");
+    await h.tick(120); // repaint must settle before the next grab (rowOf needs fresh DOM)
+    r = await pdnd(h, 11, vid, { mode: "before" });   // 11 is a root in this fixture
+    assert.equal(r.mode, "before");
+    await until(() => h.svc.store.get(11).parentId === null, 1500, "11 parked too");
+    await until(() => {
+      const o = ids(h.rows());
+      return o.indexOf(14) >= 0 && o.indexOf(11) + 1 === o.indexOf(vid); // 11 on the AIMED line, directly above the block
+    }, 1500, "second before-drop must land directly above the block: " + ids(h.rows()).join(","));
+    const o = ids(h.rows());
+    assert.ok(o.indexOf(14) < o.indexOf(11), "earlier parked row stays above the newer one");
+    const ords = new Set([13, 14, 11, 10].map((k) => h.svc.store.get(k).ordinal));
+    assert.equal(ords.size, 4, "no ordinal ties between parked rows and roots: " + [...ords].join(","));
+  } finally { h.cleanup(); }
+});
+
+test("FR-214 (user 2026-12-25): releasing a tab ON ITSELF is a silent no-op, not a 'Move failed' poison", async () => {
+  const h = await panel();
+  try {
+    const before = h.requestsOf("MoveTab").length;
+    const r = await pdnd(h, 13, 13, { mode: "into" }); // press, move, release on its own row
+    await h.tick(150);
+    assert.equal(h.requestsOf("MoveTab").length, before, "self-drop must not send any move");
+    assert.equal([...h.doc.querySelectorAll(".notice,#notice")].some((n) => /Move failed/.test(n.textContent)), false,
+      "no failure toast for a cancelled self-drop");
+    assert.ok(h.svc.store.get(13), "the tab is intact");
+    void r;
+  } finally { h.cleanup(); }
+});
+
+test("FR-214 (user 2026-12-25): the drop target resolves at RELEASE — a lost final pointermove cannot drop onto a stale row", async () => {
+  const h = await panel(); const { win, rowOf, tick } = h;
+  try {
+    const y = (el) => 10 + [...el.parentNode.children].filter((c) => c.classList.contains("row")).indexOf(el) * 20 + 10;
+    const src = rowOf(13), mid = rowOf(10), dst = rowOf(11);
+    const P = (t, y2) => win.document.dispatchEvent(new win.PointerEvent(t, {
+      bubbles: true, cancelable: true, pointerId: 9, pointerType: "mouse", button: 0, clientX: 100, clientY: y2 }));
+    src.dispatchEvent(new win.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 9, pointerType: "mouse", button: 0, clientX: 100, clientY: y(src) }));
+    await tick(0);
+    P("pointermove", y(mid)); // the last move Chromium delivers...
+    await tick(0);
+    P("pointerup", y(dst));   // ...but the pointer is actually released over ANOTHER row
+    await until(() => h.svc.store.get(13).parentId === 11, 1500, "13 must follow the release point, not the stale move");
+  } finally { h.cleanup(); }
+});
+
+test("FR-214 (user 2026-12-25): edge autoscroll dies with the gesture — no zombie interval dragging the list to the top", async () => {
+  const h = await panel(); const { win, rowOf, tick } = h;
+  try {
+    const tree = h.doc.getElementById("tree");
+    const src = rowOf(13);
+    const y = (el) => 10 + [...el.parentNode.children].filter((c) => c.classList.contains("row")).indexOf(el) * 20 + 10;
+    const P = (t, y2) => win.document.dispatchEvent(new win.PointerEvent(t, {
+      bubbles: true, cancelable: true, pointerId: 8, pointerType: "mouse", button: 0, clientX: 100, clientY: y2 }));
+    src.dispatchEvent(new win.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 8, pointerType: "mouse", button: 0, clientX: 100, clientY: y(src) }));
+    await tick(0);
+    P("pointermove", y(src) - 8);      // arm the drag
+    await tick(0);
+    P("pointermove", 12);              // hover the TOP edge band -> autoscroll must start
+    tree.scrollTop = 100;              // reading position
+    const during = tree.scrollTop;
+    await tick(80);                    // if the loop runs, it eats 8px/16ms
+    assert.ok(Math.abs(tree.scrollTop - during) > 1, "autoscroll should be active mid-drag (sanity of the setup)");
+    P("pointerup", 12);                // release INSIDE the top band — the historic zombie trigger
+    tree.scrollTop = 100;              // the user scrolls back, annoyed
+    const t0 = tree.scrollTop;
+    await tick(120);                   // 7+ interval periods
+    assert.equal(tree.scrollTop, t0, "no interval may outlive the drag — the list snapped to the top by itself");
+  } finally { h.cleanup(); }
+});
+
+test("FR-214 (user 2026-12-25): when the LAST child leaves the block, parked rows keep the promised TOP position", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  try {
+    // 13 is the only child in this fixture; park a root row above the block first
+    await pdnd(h, 14, vid, { mode: "before" });
+    await until(() => h.svc.store.get(14).parentId === null, 1500, "14 parked");
+    await h.tick(120);
+    const r = await pdnd(h, 13, vid, { mode: "before" }); // the last child: the block dies
+    assert.equal(r.mode, "before");
+    await until(() => !ids(h.rows()).includes(vid), 1500, "block gone with its last child");
+    await h.tick(120);
+    const o = ids(h.rows());
+    assert.ok(o.indexOf(14) < o.indexOf(13), "14 must stay above 13 (the line was aimed top-down): " + o.join(","));
+    assert.ok(o.indexOf(14) <= 1 && o.indexOf(13) <= 2,
+      "parked rows keep the top of the list, they must not sink to the ordinal tail: " + o.join(","));
+  } finally { h.cleanup(); }
+});
+
+test("FR-214 (user 2026-12-25): a drop aimed at the block line is NEVER swallowed when the snapshot killed the row one frame earlier", async () => {
+  const { h, vid } = await panelWithPinnedChild();
+  try {
+    // The race in production: releasing the LAST child above the block kills the
+    // synthetic row via snapshot BEFORE the click path resolves — the drop used to
+    // die in `if (!tnode) return;` silently: "sometimes nothing happens".
+    h.svc.store.remove(vid, "liberate"); // the block node is gone from the model
+    await h.tick(60);
+    assert.ok(!h.svc.store.get(vid), "precondition: the row node is dead");
+    await h.win.__ttApplyDrop([14], vid, "before"); // user releases on the remembered line
+    await until(() => h.svc.store.get(14).parentId === null, 1500,
+      "a parked drop on a vanished block row must still land at the root level");
+    await h.tick(120);
+    const o = ids(h.rows());
+    assert.ok(o.indexOf(14) <= 1, "the parked row must sit at the promised top, got: " + o.join(","));
+  } finally { h.cleanup(); }
+});
+
 test("FR-108: the centre drop on 'Tabs from X' joins the block (parent = the pinned tab)", async () => {
   const { h, vid } = await panelWithPinnedChild();
   try {
